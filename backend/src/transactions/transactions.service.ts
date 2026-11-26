@@ -21,9 +21,12 @@ import { ListTransactionsQueryDto } from './dto/list-transactions-query.dto';
 import { UpdateTransactionDto } from './dto/update-transaction.dto';
 import { toPartnerTransactionView } from './shared-transaction.view';
 
+/** Reserva na linha do lancamento: so o que o app mostra. userId, monthlyAmount e isActive do criador ficam de fora. */
+const ENVELOPE_SUMMARY_SELECT = { id: true, name: true, color: true, icon: true } as const;
+
 const INCLUDE_RELATIONS = {
   category: true,
-  envelope: true,
+  envelope: { select: ENVELOPE_SUMMARY_SELECT },
   card: { select: { name: true } },
 } as const;
 
@@ -146,7 +149,7 @@ export class TransactionsService {
       },
       include: {
         category: true,
-        envelope: true,
+        envelope: { select: ENVELOPE_SUMMARY_SELECT },
         card: { select: { name: true } },
       },
     });
@@ -155,6 +158,8 @@ export class TransactionsService {
   /**
    * Lancamento ligado a reserva (propria ou compartilhada): trava a reserva e depois o usuario
    * (mesma ordem do EnvelopesService e da saida de grupo), confere o acesso e grava na mesma transacao.
+   * A linha do User tambem e a trava de cartao (lockUserForCredit): edicao com envelopeId e cartao ou forma
+   * de pagamento de cartao ja pega as duas travas aqui.
    */
   private async withEnvelopeGuard<T>(userId: string, envelopeId: string, fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
     return this.prisma.$transaction(async (tx) => {
@@ -229,13 +234,15 @@ export class TransactionsService {
   ) {
     // Relido sob o lock: a regra de cartao depende do estado atual gravado.
     const current = await this.findTransaction(db, userId, id);
+    // Mesmo id que ja esta gravado: nao revalida (a reserva pode ter saido do acesso sem o lancamento mudar).
+    const envelopeToCheck = typeof dto.envelopeId === 'string' && dto.envelopeId !== current.envelopeId ? dto.envelopeId : undefined;
     await this.validateRelationships(
       userId,
       dto.categoryId === null ? undefined : dto.categoryId,
       dto.linkedTaskId === null ? undefined : dto.linkedTaskId,
       dto.linkedGoalId === null ? undefined : dto.linkedGoalId,
       dto.type,
-      dto.envelopeId === null ? undefined : dto.envelopeId,
+      envelopeToCheck,
       db,
     );
     const cardPatch = await resolveCardForUpdateShared(db, this.access, userId, current, dto);

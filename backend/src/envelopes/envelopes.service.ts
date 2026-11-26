@@ -55,7 +55,7 @@ export class EnvelopesService {
     // So gera deposito de quem ainda esta ativo; um envelope pausado fica
     // congelado no saldo que tinha. Vale para as proprias e as compartilhadas.
     for (const envelope of envelopes.filter((item) => item.isActive)) {
-      await this.catchUpTopUps(envelope.id, now);
+      await this.catchUpTopUps(envelope, now);
     }
 
     const ownIds = envelopes.filter((envelope) => envelope.userId === userId).map((envelope) => envelope.id);
@@ -192,14 +192,8 @@ export class EnvelopesService {
       await lockEnvelopeRow(tx, id);
       const { access } = await this.findAccessibleOrFail(userId, id, tx);
       this.assertCreator(access);
-      // Locks dos destinatarios em ordem de id (mesma ordem em qualquer transacao que os trave).
-      for (const memberId of [...dto.memberUserIds].sort()) {
-        await lockUserRow(tx, memberId);
-      }
-      // Reconfere o grupo do criador so depois dos locks: a saida de um membro pode ter acontecido antes.
-      const family = await this.accessScope.resolveFamily(userId, tx);
-      this.assertCreatorIsFamily(family.groupOwnerId);
-      this.assertSharesAreGroupMembers(family.memberIds, userId, dto.memberUserIds);
+      await this.lockSharingUsers(tx, userId, dto.memberUserIds);
+      await this.assertSharesAllowed(tx, userId, dto.memberUserIds);
 
       const previousIds = await this.recipientIdsOf(tx, id);
       await this.replaceShares(tx, id, dto.memberUserIds);
@@ -210,6 +204,35 @@ export class EnvelopesService {
     return { sharedWith: await this.namedPeople(dto.memberUserIds) };
   }
 
+  /** Trava criador e destinatarios em ordem de id, sem repetir (mesma ordem em qualquer transacao que os trave). */
+  private async lockSharingUsers(tx: TxClient, creatorId: string, memberUserIds: string[]): Promise<void> {
+    for (const memberId of [...new Set([creatorId, ...memberUserIds])].sort()) {
+      await lockUserRow(tx, memberId);
+    }
+  }
+
+  /** Reconfere o grupo depois dos locks (a saida de um membro pode ter acontecido antes). Lista vazia nao exige FAMILY. */
+  private async assertSharesAllowed(tx: TxClient, userId: string, memberUserIds: string[]): Promise<void> {
+    if (memberUserIds.length === 0) return;
+    const family = await this.accessScope.resolveFamily(userId, tx);
+    this.assertCreatorIsFamily(family.groupOwnerId);
+    this.assertSharesAreGroupMembers(family.memberIds, userId, memberUserIds);
+  }
+
+  /**
+   * Meses (primeiro dia, UTC) que ainda nao tem deposito, do ultimo registrado (ou da criacao) ate `now`.
+   * Leitura sem lock: serve para decidir se vale abrir a transacao. Quem grava refaz a conta sob o lock.
+   */
+  private async pendingTopUpMonths(db: TxClient | PrismaService, envelope: Envelope, now: Date): Promise<Date[]> {
+    const latest = await db.envelopeTopUp.findFirst({
+      where: { envelopeId: envelope.id },
+      orderBy: { month: 'desc' },
+    });
+
+    const from = latest ? nextMonthStart(latest.month) : envelope.createdAt;
+    return monthsBetween(from, now).slice(0, MAX_TOPUP_CATCH_UP);
+  }
+
   /**
    * Cria os depositos que faltam entre o ultimo registrado (ou a criacao do
    * envelope) e o mes de `now`, usando o monthlyAmount vigente em cada
@@ -218,26 +241,22 @@ export class EnvelopesService {
    * Chamado sempre sob o lock da reserva (lockEnvelopeRow), entao nao ha corrida de criacao.
    */
   private async ensureTopUps(db: TxClient, envelope: Envelope, now: Date) {
-    const latest = await db.envelopeTopUp.findFirst({
-      where: { envelopeId: envelope.id },
-      orderBy: { month: 'desc' },
-    });
-
-    const from = latest ? nextMonthStart(latest.month) : envelope.createdAt;
-    const months = monthsBetween(from, now).slice(0, MAX_TOPUP_CATCH_UP);
-
-    for (const month of months) {
+    for (const month of await this.pendingTopUpMonths(db, envelope, now)) {
       await db.envelopeTopUp.create({ data: { envelopeId: envelope.id, month, amount: envelope.monthlyAmount } });
     }
   }
 
-  /** Gera depositos atrasados de uma reserva ativa, sob lock e com a linha relida (pausa concorrente conta). */
-  private async catchUpTopUps(envelopeId: string, now: Date): Promise<void> {
+  /**
+   * Sem mes faltando nao abre transacao nem trava. Com mes faltando: trava a reserva, relê a linha
+   * (pausa concorrente conta) e so entao gera os depositos.
+   */
+  private async catchUpTopUps(envelope: Envelope, now: Date): Promise<void> {
+    if ((await this.pendingTopUpMonths(this.prisma, envelope, now)).length === 0) return;
     await this.prisma.$transaction(async (tx) => {
-      await lockEnvelopeRow(tx, envelopeId);
-      const envelope = await tx.envelope.findUnique({ where: { id: envelopeId } });
-      if (envelope?.isActive) {
-        await this.ensureTopUps(tx, envelope, now);
+      await lockEnvelopeRow(tx, envelope.id);
+      const fresh = await tx.envelope.findUnique({ where: { id: envelope.id } });
+      if (fresh?.isActive) {
+        await this.ensureTopUps(tx, fresh, now);
       }
     });
   }

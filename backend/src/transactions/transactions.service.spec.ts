@@ -664,4 +664,132 @@ describe("TransactionsService", () => {
       expect(prisma.$queryRaw).not.toHaveBeenCalled();
     });
   });
+
+  describe('reserva na resposta: so id, nome, cor e icone (sem dados do criador)', () => {
+    const ENVELOPE_ROW = {
+      id: 'env-1',
+      userId: 'user-9',
+      name: 'Gasolina',
+      color: '#f18f01',
+      icon: 'local_gas_station',
+      monthlyAmount: { toString: () => '700' },
+      isActive: true,
+      createdAt: new Date('2026-07-01T00:00:00Z'),
+    };
+    /** Aplica o include do Prisma a reserva: `envelope: true` devolve a linha toda, `select` so as colunas pedidas. */
+    const envelopeFor = (include: any) => {
+      const spec = include?.envelope;
+      if (!spec) return null;
+      if (spec === true) return { ...ENVELOPE_ROW };
+      const keep = Object.keys(spec.select);
+      return Object.fromEntries(Object.entries(ENVELOPE_ROW).filter(([key]) => keep.includes(key)));
+    };
+    const rowFrom = (data: any, include: any) => ({ id: 'tx-1', userId: 'user-1', ...data, category: null, card: null, envelope: envelopeFor(include) });
+    const sharedEnvelopePrisma = (transaction: any) =>
+      buildPrisma({
+        envelope: { findUnique: jest.fn().mockResolvedValue(ENVELOPE_ROW) },
+        envelopeShare: { findUnique: jest.fn().mockResolvedValue({ envelopeId: 'env-1', memberUserId: 'user-1' }) },
+        transaction,
+      });
+
+    it('create nao devolve userId nem monthlyAmount da reserva de quem criou', async () => {
+      const prisma = sharedEnvelopePrisma({
+        create: jest.fn(async ({ data, include }: any) => rowFrom(data, include)),
+      });
+      const service = new TransactionsService(prisma, buildLifeEngine(), buildMaterializer(), buildMaterializer(), familyAccess());
+
+      const response: any = await service.create('user-1', { type: 'EXPENSE', description: 'Posto', amount: 150, date: '2026-09-10', envelopeId: 'env-1' } as any);
+
+      expect(response.envelope).toEqual({ id: 'env-1', name: 'Gasolina', color: '#f18f01', icon: 'local_gas_station' });
+      expect(JSON.stringify(response)).not.toContain('user-9');
+    });
+
+    it('list nao devolve userId nem monthlyAmount da reserva de quem criou', async () => {
+      const prisma = sharedEnvelopePrisma({
+        findMany: jest.fn(async ({ include }: any) => [rowFrom({ id: 'tx-1', envelopeId: 'env-1' }, include)]),
+      });
+      const service = new TransactionsService(prisma, buildLifeEngine(), buildMaterializer(), buildMaterializer(), familyAccess());
+
+      const [response]: any[] = await service.list('user-1', {} as any);
+
+      expect(Object.keys(response.envelope).sort()).toEqual(['color', 'icon', 'id', 'name']);
+      expect(JSON.stringify(response)).not.toContain('user-9');
+    });
+  });
+
+  describe('edicao com reserva e cartao (item 3): travas na ordem reserva, depois usuario', () => {
+    const txRow = { id: 'tx-1', userId: 'user-1', envelopeId: null, type: 'EXPENSE', paymentMethod: 'CREDIT', cardId: 'card-1' };
+    const buildOrdered = (order: string[]) => {
+      const prisma = buildPrisma({
+        $queryRaw: jest.fn(async (strings: TemplateStringsArray) => {
+          order.push(strings.join('?').includes('"Envelope"') ? 'envelope-lock' : 'user-lock');
+          return [];
+        }),
+        transaction: {
+          findMany: jest.fn(),
+          findFirst: jest.fn().mockResolvedValue(txRow),
+          create: jest.fn(),
+          update: jest.fn(async ({ data }: any) => {
+            order.push('write');
+            return { id: 'tx-1', ...data };
+          }),
+          delete: jest.fn(),
+        },
+        creditCard: {
+          findFirst: jest.fn(async () => ({ id: 'card-2', userId: 'user-1', name: 'Nubank', archivedAt: null, sharedGroupOwnerId: null, isDefault: false })),
+        },
+        envelope: {
+          findUnique: jest.fn(async () => {
+            order.push('envelope-read');
+            return { id: 'env-1', userId: 'user-1' };
+          }),
+        },
+      });
+      return new TransactionsService(prisma, buildLifeEngine(), buildMaterializer(), buildMaterializer(), buildAccess());
+    };
+
+    it('envelopeId + cardId: trava reserva, depois usuario, relê a reserva e so depois grava', async () => {
+      const order: string[] = [];
+      await buildOrdered(order).update('user-1', 'tx-1', { envelopeId: 'env-1', cardId: 'card-2' } as any);
+
+      expect(order).toEqual(['envelope-lock', 'user-lock', 'envelope-read', 'write']);
+    });
+
+    it('envelopeId + troca para PIX (sai do cartao): mesma ordem de travas', async () => {
+      const order: string[] = [];
+      await buildOrdered(order).update('user-1', 'tx-1', { envelopeId: 'env-1', paymentMethod: 'PIX' } as any);
+
+      expect(order).toEqual(['envelope-lock', 'user-lock', 'envelope-read', 'write']);
+    });
+  });
+
+  describe('reedicao com a mesma reserva (item 4)', () => {
+    const txRow = { id: 'tx-1', userId: 'user-1', envelopeId: 'env-1', type: 'EXPENSE', paymentMethod: null, cardId: null };
+
+    it('mesmo envelopeId ja gravado: sem erro e sem revalidar o acesso a reserva', async () => {
+      const prisma = buildPrisma({
+        transaction: { findMany: jest.fn(), findFirst: jest.fn().mockResolvedValue(txRow), create: jest.fn(), update: jest.fn().mockResolvedValue({ id: 'tx-1' }), delete: jest.fn() },
+        envelope: { findUnique: jest.fn().mockResolvedValue(null) }, // quem gastou ja nao tem acesso
+      });
+      const access = familyAccess();
+      const service = new TransactionsService(prisma, buildLifeEngine(), buildMaterializer(), buildMaterializer(), access);
+
+      await expect(service.update('user-1', 'tx-1', { envelopeId: 'env-1', description: 'Novo' } as any)).resolves.toBeDefined();
+
+      expect(prisma.envelope.findUnique).not.toHaveBeenCalled();
+      expect(access.resolveFamily).not.toHaveBeenCalled();
+      expect(prisma.transaction.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('id diferente sem acesso: 404 e nada gravado', async () => {
+      const prisma = buildPrisma({
+        transaction: { findMany: jest.fn(), findFirst: jest.fn().mockResolvedValue(txRow), create: jest.fn(), update: jest.fn(), delete: jest.fn() },
+        envelope: { findUnique: jest.fn().mockResolvedValue(null) },
+      });
+      const service = new TransactionsService(prisma, buildLifeEngine(), buildMaterializer(), buildMaterializer(), familyAccess());
+
+      await expect(service.update('user-1', 'tx-1', { envelopeId: 'env-2' } as any)).rejects.toBeInstanceOf(NotFoundException);
+      expect(prisma.transaction.update).not.toHaveBeenCalled();
+    });
+  });
 });

@@ -217,6 +217,43 @@ describe('EnvelopesService', () => {
       expect(topUpState).toHaveLength(1);
     });
 
+    it('sem deposito pendente: nao abre transacao nem trava a reserva', async () => {
+      const envelope = stored({ createdAt: utcDate(2026, 8, 1) });
+      const { service, prisma } = build({ envelope, topUps: [{ month: utcDate(2026, 8, 1), amount: decimal(700) }] });
+
+      await service.list('user-1', utcDate(2026, 8, 28));
+
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(prisma.$queryRaw).not.toHaveBeenCalled();
+    });
+
+    it('com deposito pendente: abre a transacao e trava a reserva', async () => {
+      const envelope = stored({ createdAt: utcDate(2026, 8, 1) });
+      const { service, prisma, topUpState } = build({ envelope, topUps: [] });
+
+      await service.list('user-1', utcDate(2026, 8, 28));
+
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(topUpState).toHaveLength(1);
+    });
+
+    it('chamadas simultaneas nao duplicam deposito: a segunda relê sob lock e nao grava', async () => {
+      const envelope = stored({ createdAt: utcDate(2026, 8, 1) });
+      const { service, prisma, topUpState } = build({ envelope, topUps: [] });
+      // Fila de transacoes: uma por vez, como o lock de linha do banco.
+      let queue = Promise.resolve();
+      prisma.$transaction.mockImplementation((fn: (tx: unknown) => Promise<unknown>) => {
+        const run = queue.then(() => fn(prisma));
+        queue = run.then(() => undefined, () => undefined);
+        return run;
+      });
+
+      await Promise.all([service.list('user-1', utcDate(2026, 8, 28)), service.list('user-1', utcDate(2026, 8, 28))]);
+
+      expect(topUpState).toHaveLength(1);
+    });
+
     it('envelope pausado nao gera deposito novo, mas mantem o saldo acumulado', async () => {
       const envelope = stored({ isActive: false, createdAt: utcDate(2026, 5, 1) });
       const { service, topUpState } = build({
@@ -331,7 +368,8 @@ describe('EnvelopesService', () => {
 
       await service.list('user-1', utcDate(2026, 8, 15));
 
-      expect(calls.slice(0, 3)).toEqual(['lock', 'reread', 'latest']);
+      // Leitura previa (sem lock) decide se precisa de transacao; dentro dela: trava, relê, le o ultimo deposito.
+      expect(calls).toEqual(['latest', 'lock', 'reread', 'latest']);
     });
 
     it('a reserva pausada entre a listagem e o lock nao gera deposito (relida sob lock)', async () => {

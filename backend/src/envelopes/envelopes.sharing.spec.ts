@@ -286,13 +286,18 @@ describe('EnvelopesService: reservas compartilhadas (fatia 3)', () => {
       await expect(service.setSharing('user-1', 'env-1', dto(['user-1']))).rejects.toBeInstanceOf(BadRequestException);
     });
 
-    it('trava a reserva antes dos destinatarios (em ordem de id) e so depois reconfere o grupo', async () => {
-      const { service, state } = build();
+    it('trava a reserva, depois criador e destinatarios em ordem de id, e so depois reconfere o grupo', async () => {
+      const { service, state, accessScope } = build();
       await service.setSharing('user-1', 'env-1', dto(['user-3', 'user-2']));
       expect(state.calls[0]).toContain('"Envelope"');
-      expect(state.calls.slice(1, 3)).toEqual([expect.stringContaining('"User"'), expect.stringContaining('"User"')]);
-      expect(state.calls[1].endsWith('user-2')).toBe(true);
-      expect(state.calls[2].endsWith('user-3')).toBe(true);
+      expect(state.calls.slice(1).every((call) => call.includes('"User"'))).toBe(true);
+      expect(state.calls.slice(1).map((call) => call.split(' ').pop())).toEqual(['user-1', 'user-2', 'user-3']);
+    });
+
+    it('criador nunca trava duas vezes: lista com o proprio id da 400 depois de um lock so', async () => {
+      const { service, state } = build();
+      await expect(service.setSharing('user-1', 'env-1', dto(['user-1']))).rejects.toBeInstanceOf(BadRequestException);
+      expect(state.calls.slice(1).map((call) => call.split(' ').pop())).toEqual(['user-1']);
     });
 
     it('reconfere o grupo depois dos locks: destinatario que saiu vira 400 sem gravar', async () => {
@@ -313,6 +318,28 @@ describe('EnvelopesService: reservas compartilhadas (fatia 3)', () => {
 
       await expect(service.setSharing('user-1', 'env-1', dto(['user-2']))).rejects.toBeInstanceOf(BadRequestException);
       expect(tx.envelopeShare.createMany).not.toHaveBeenCalled();
+    });
+
+    it('sem plano FAMILY, lista vazia descompartilha sem 403 (so apaga as linhas da propria reserva)', async () => {
+      const { service, tx, state } = build({
+        family: NO_FAMILY,
+        shares: [recipientShare('env-1', 'user-2'), recipientShare('env-2', 'user-2')],
+      });
+
+      const result = await service.setSharing('user-1', 'env-1', dto([]));
+
+      expect(tx.envelopeShare.deleteMany).toHaveBeenCalledWith({
+        where: { envelopeId: 'env-1', memberUserId: { notIn: [] } },
+      });
+      expect(state.shares).toEqual([recipientShare('env-2', 'user-2')]);
+      expect(result).toEqual({ sharedWith: [] });
+    });
+
+    it('lista vazia de quem nao e dono: 404 e nada apagado', async () => {
+      const { service, state } = build({ family: NO_FAMILY, shares: [recipientShare()] });
+
+      await expect(service.setSharing('user-9', 'env-1', dto([]))).rejects.toBeInstanceOf(NotFoundException);
+      expect(state.shares).toHaveLength(1);
     });
   });
 
