@@ -21,6 +21,7 @@ import { EmailPreferencesService } from "../email-preferences/email-preferences.
 import { ForecastsService } from "../forecasts/forecasts.service";
 import { InsightsService } from "../insights/insights.service";
 import { MailService } from "../mail/mail.service";
+import { lockGoalRow } from "../access-scope/lock";
 import { NotificationsService } from "../notifications/notifications.service";
 import { PrismaService } from "../prisma/prisma.service";
 import { RecurringMaterializerService } from "../recurring-transactions/recurring-materializer.service";
@@ -309,30 +310,49 @@ export class LifeWorkersService implements OnModuleInit, OnModuleDestroy {
       },
     });
 
-    for (const goal of dueGoals) {
-      const amount = Number(goal.recurringAmount);
-      const nextCurrentAmount = Number(goal.currentAmount) + amount;
-      // Meta sem alvo (cofrinho sem proposito) nunca vira ACHIEVED sozinha.
-      const nextStatus =
-        goal.targetAmount !== null && nextCurrentAmount >= Number(goal.targetAmount)
-          ? GoalStatus.ACHIEVED
-          : goal.status;
+    let applied = 0;
+    for (const dueGoal of dueGoals) {
+      const contribution = await this.prisma.$transaction(async (tx) => {
+        // Trava e relê a meta: o saldo e o status podem ter mudado desde a busca (aporte manual concorrente).
+        await lockGoalRow(tx, dueGoal.id);
+        const goal = await tx.goal.findUnique({ where: { id: dueGoal.id } });
+        if (
+          !goal ||
+          goal.status !== GoalStatus.ACTIVE ||
+          goal.recurringAmount === null ||
+          goal.recurringDay !== day
+        ) {
+          return null;
+        }
 
-      await this.prisma.goal.update({
-        where: { id: goal.id },
-        data: { currentAmount: new Prisma.Decimal(nextCurrentAmount), status: nextStatus },
-      });
+        const amount = Number(goal.recurringAmount);
+        const nextCurrentAmount = Number(goal.currentAmount) + amount;
+        // Meta sem alvo (cofrinho sem proposito) nunca vira ACHIEVED sozinha.
+        const nextStatus =
+          goal.targetAmount !== null && nextCurrentAmount >= Number(goal.targetAmount)
+            ? GoalStatus.ACHIEVED
+            : goal.status;
 
-      await this.prisma.transaction.create({
-        data: {
-          userId,
-          type: TransactionType.TRANSFER,
-          description: `Aporte automático para a meta ${goal.title}`,
-          amount: new Prisma.Decimal(amount),
-          date: new Date(),
-          linkedGoalId: goal.id,
-        },
+        await tx.goal.update({
+          where: { id: goal.id },
+          data: { currentAmount: new Prisma.Decimal(nextCurrentAmount), status: nextStatus },
+        });
+
+        await tx.transaction.create({
+          data: {
+            userId,
+            type: TransactionType.TRANSFER,
+            description: `Aporte automático para a meta ${goal.title}`,
+            amount: new Prisma.Decimal(amount),
+            date: new Date(),
+            linkedGoalId: goal.id,
+          },
+        });
+        return { goal, amount, nextStatus };
       });
+      if (!contribution) continue;
+      applied += 1;
+      const { goal, amount, nextStatus } = contribution;
 
       const formattedAmount = this.formatCurrency(amount, preferredCurrency);
       await this.notificationsService.createNotification(
@@ -349,7 +369,7 @@ export class LifeWorkersService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
-    return dueGoals.length;
+    return applied;
   }
 
   private formatCurrency(amount: number, currency: string) {

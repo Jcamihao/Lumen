@@ -564,6 +564,24 @@ describe('GroupService (contrato 11, 11a)', () => {
       ]);
     });
 
+    it('entrar em outro grupo apaga as metas compartilhadas de quem entra (criou ou recebeu)', async () => {
+      const { db, service } = build();
+      db.state.subs.push(sharedSub('user-z'));
+      db.state.memberships.push(activeMember(db, 'user-z', 'user-d'));
+      db.state.goalShares.push(
+        { goalId: 'g-d', memberUserId: 'user-a', goal: { userId: 'user-d' } },
+        { goalId: 'g-z', memberUserId: 'user-d', goal: { userId: 'user-z' } },
+        { goalId: 'g-z', memberUserId: 'user-c', goal: { userId: 'user-z' } },
+      );
+      const { token } = pendingInvite(db, 'user-a', 'dani@exemplo.com');
+
+      await service.acceptInvite('user-d', token);
+
+      expect(db.state.goalShares.map((s: Row) => `${s.goalId}:${s.memberUserId}`)).toEqual([
+        'g-z:user-c',
+      ]);
+    });
+
     it('corrida de membership (unico parcial): 409 orientando recarregar', async () => {
       const { db, service } = build();
       const { token } = pendingInvite(db, 'user-a', 'dani@exemplo.com');
