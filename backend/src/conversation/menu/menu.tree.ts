@@ -2,7 +2,7 @@ import { MenuNode } from './menu.types';
 
 export const MENU_ROOT_ID = 'menu';
 
-/** Arvore unica do menu, independente de canal. So o que o bot ja faz; Tarefas e Avisos/Conta entram nas fases 12.2 e 12.3. */
+/** Arvore unica do menu, independente de canal. So o que o bot ja faz; Avisos e Conta entram na fase 12.3. */
 export const MENU_ROOT: MenuNode = {
   id: MENU_ROOT_ID,
   title: '✨ Lumen · o que vamos fazer hoje?',
@@ -133,6 +133,32 @@ export const MENU_ROOT: MenuNode = {
           example: 'apagar meta viagem',
           action: { type: 'phrase', phrase: 'apagar meta' },
         },
+      ],
+    },
+    {
+      id: 'tarefas',
+      title: '✅ Tarefas',
+      guide: 'criar, listar, concluir e apagar',
+      intro: 'Aqui você organiza suas tarefas do dia a dia. O que vamos fazer? 👇',
+      children: [
+        { id: 'tarefas.lista', title: '📋 Minhas tarefas',
+          guide: 'tudo que está aberto', example: 'minhas tarefas', action: { type: 'phrase', phrase: 'minhas tarefas' } },
+        { id: 'tarefas.hoje', title: '📅 Tarefas de hoje',
+          guide: 'o que vence hoje', example: 'tarefas de hoje', action: { type: 'phrase', phrase: 'tarefas de hoje' } },
+        { id: 'tarefas.atrasadas', title: '⏳ Atrasadas',
+          guide: 'o que passou do prazo', example: 'tarefas atrasadas', action: { type: 'phrase', phrase: 'tarefas atrasadas' } },
+        { id: 'tarefas.criar', title: '✨ Criar tarefa',
+          guide: 'registrar uma tarefa nova', example: 'criar tarefa pagar luz',
+          action: { type: 'instruction', text: 'Para criar uma tarefa, diga: criar tarefa pagar luz. "sem data" é normal; "hoje" e dd/mm viram data.' } },
+        { id: 'tarefas.concluir', title: '✔️ Concluir tarefa',
+          guide: 'marcar como feita', example: 'concluir tarefa pagar luz',
+          action: { type: 'instruction', text: 'Para concluir uma tarefa, diga: concluir tarefa pagar luz.' } },
+        { id: 'tarefas.editar', title: '✏️ Editar tarefa',
+          guide: 'mudar nome ou data', example: 'editar tarefa pagar luz',
+          action: { type: 'instruction', text: 'Para editar uma tarefa, diga: editar tarefa pagar luz. Depois: título lavar o carro, data 12/12 ou sem data.' } },
+        { id: 'tarefas.apagar', title: '🗑️ Apagar tarefa',
+          guide: 'remover uma tarefa', example: 'apagar tarefa pagar luz',
+          action: { type: 'instruction', text: 'Para apagar uma tarefa, diga: apagar tarefa pagar luz.' } },
       ],
     },
     { id: 'ajuda', title: '❓ Ajuda',

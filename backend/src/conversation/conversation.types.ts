@@ -46,7 +46,9 @@ export type DraftKind =
   | 'CARD_CREATE'
   | 'CATEGORY_CREATE'
   | 'CATEGORY_CHANGE'
-  | 'CARD_PICK';
+  | 'CARD_PICK'
+  | 'TASK'
+  | 'TASK_CHANGE';
 
 /**
  * Rascunho para a tela: valores formatados, sem ids internos alem de draftId/draftVersion.
@@ -68,7 +70,7 @@ export interface DraftView {
   paymentMethod: PaymentMethod | null;
   pendingField: PendingField | null;
   /** Nos rascunhos de mudar (TRANSACTION_CHANGE, GOAL_CHANGE, ENVELOPE_CHANGE): a tela escolhe o cartão de apagar pelo valor. */
-  changeAction?: 'EDIT' | 'DELETE' | 'CLEAR';
+  changeAction?: 'EDIT' | 'DELETE' | 'CLEAR' | 'COMPLETE';
 }
 
 export type PendingField =
@@ -84,6 +86,7 @@ export type PendingField =
   | 'firstDueDate'
   | 'transaction'
   | 'targetChoice'
+  | 'taskChoice'
   | 'change'
   | 'closingDay';
 
@@ -297,6 +300,34 @@ export interface TargetChangeDraft {
   hasMore?: boolean;
 }
 
+/**
+ * Tarefa nova por conversa (contrato 12.2, D3). Data 'AAAA-MM-DD' ou null = sem data
+ * (estado normal da tela — o bot NÃO pergunta por data). Título vem da frase, ou de uma pergunta quando falta.
+ */
+export interface TaskDraft {
+  kind: 'TASK';
+  title: string | null;
+  dueDate: string | null;
+  pendingField: 'title' | null;
+  reviewReason?: string;
+}
+
+/**
+ * Concluir, editar ou apagar tarefa por conversa (contrato 12.2, D5). Mesma forma dos 8a/8b: só ids,
+ * o alvo é relido do banco com id + userId; COMPLETE não tem etapa de mudança (pendingField vira null na escolha).
+ */
+export interface TaskChangeDraft {
+  kind: 'TASK_CHANGE';
+  action: 'COMPLETE' | 'EDIT' | 'DELETE';
+  /** Ids da lista numerada (máx. 5), enquanto o usuário não escolhe. */
+  candidateIds: string[];
+  targetId: string | null;
+  targetUpdatedAt: string | null;
+  changes: { title?: string; dueDate?: string | null };
+  pendingField: 'taskChoice' | 'change' | null;
+  reviewReason?: string;
+}
+
 export type SessionDraft =
   | ExpenseOrIncomeDraft
   | GoalDraft
@@ -311,11 +342,14 @@ export type SessionDraft =
   | CardCreateDraft
   | CategoryCreateDraft
   | CategoryChangeDraft
-  | CardPickDraft;
+  | CardPickDraft
+  | TaskDraft
+  | TaskChangeDraft;
 
 /** Dados numericos para a tela (centavos). Presentes em INFO e DONE. */
 export interface ReplyData {
   balanceCents?: number;
+  taskId?: string;
   incomeCents?: number;
   expenseCents?: number;
   categories?: Array<{ name: string; amountCents: number }>;

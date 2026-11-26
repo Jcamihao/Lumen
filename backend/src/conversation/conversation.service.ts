@@ -6,6 +6,7 @@ import {
   ConversationState,
   PaymentMethod,
   Prisma,
+  TaskStatus,
   TransactionType,
 } from '@prisma/client';
 import { CreditCycleService } from '../credit-cycle/credit-cycle.service';
@@ -37,13 +38,14 @@ import { EntitlementsService } from '../billing/entitlements.service';
 import { PlanLimitException } from '../billing/plan-limit.exception';
 import { GoalsService } from '../goals/goals.service';
 import { InstallmentsService } from '../installments/installments.service';
+import { TasksService } from '../tasks/tasks.service';
 import { addDaysUtc, localToday, monthToDateUtc } from '../recurring-transactions/recurrence.util';
 import { RecurringTransactionsService } from '../recurring-transactions/recurring-transactions.service';
 import { DashboardService } from '../dashboard/dashboard.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { TransactionsService } from '../transactions/transactions.service';
 import { parseAmountPrefix, AmountFailure } from './parsers/amount.parser';
-import { extractDate } from './parsers/date.parser';
+import { extractDate, parseDateToken } from './parsers/date.parser';
 import {
   GOAL_TITLE_MAX,
   GOAL_TITLE_MIN,
@@ -60,11 +62,12 @@ import { ExitKind, exitKindOf, isGreeting } from './menu/exit-words';
 import { greetingFor } from './menu/greeting';
 import { MENU_REPLIES, menuText, menuViewOf, withDica } from './menu/menu.view';
 import { MenuActionInput, MenuNode } from './menu/menu.types';
-import type { TargetChangeDraft, TransactionChangeDraft } from './conversation.types';
+import type { TargetChangeDraft, TaskChangeDraft, TaskDraft, TransactionChangeDraft } from './conversation.types';
 import { UpdateTransactionDto } from '../transactions/dto/update-transaction.dto';
 import { UpdateGoalDto } from '../goals/dto/update-goal.dto';
 import { UpdateEnvelopeDto } from '../envelopes/dto/update-envelope.dto';
 import { UpdateRecurringTransactionDto } from '../recurring-transactions/dto/update-recurring-transaction.dto';
+import { UpdateTaskDto } from '../tasks/dto/update-task.dto';
 import {
   FREQ_PT,
   RC_REPLIES,
@@ -92,6 +95,23 @@ import {
   matchesName,
   parseTargetChange,
 } from './target-change';
+import {
+  TASK_CHANGE_MAX_CANDIDATES,
+  TASK_REPLIES,
+  TASK_READ_TEXT,
+  TASK_TITLE_MAX,
+  TASK_TITLE_MIN,
+  type TaskCandidate,
+  describeTask,
+  formatTaskLine,
+  isTaskChangeDraft,
+  matchesTaskTitle,
+  parseTaskChange,
+  taskDateLabel,
+  taskDraftText,
+  taskTitleEquals,
+  TASK_LIST_MAX_ITEMS,
+} from './task-change';
 import {
   TX_CHANGE_MAX_CANDIDATES,
   TX_LIST_PAGE_SIZE,
@@ -243,6 +263,10 @@ const READ_INTENTS: Array<ReadIntent | 'credit_card'> = [
   'credit_card',
   'list_cards',
   'categories',
+  'tasks',
+  'tasks_today',
+  'tasks_overdue',
+  'tasks_done',
 ];
 /** Janela de "o que vence" em dias, a partir de hoje no fuso do usuário (contrato D4). */
 const UPCOMING_WINDOW_DAYS = 30;
@@ -382,6 +406,7 @@ export class ConversationService {
     private readonly assistant: AssistantService,
     private readonly creditCards: CreditCardsService,
     private readonly financeCategories: FinanceCategoriesService,
+    private readonly tasks: TasksService,
   ) {}
 
   /** Mensagem digitada (canal APP ou WhatsApp). Ordem de decisao: contrato secao 6 e motor. */
@@ -637,6 +662,18 @@ export class ConversationService {
         kind,
         action: intent.intent.startsWith('delete_') ? 'DELETE' : 'EDIT',
         body: intent.body,
+      });
+    }
+    if (intent.intent === 'create_task') {
+      return this.startTaskDraft({ input, body: intent.body });
+    }
+    if (intent.intent === 'complete_task' || intent.intent === 'edit_task' || intent.intent === 'delete_task') {
+      // Tarefas no bot (contrato 12.2, D5): concluir, editar e apagar com a mesma máquina dos 8a/8b.
+      return this.startTaskChange({
+        input,
+        action: intent.intent === 'complete_task' ? 'COMPLETE' : intent.intent === 'edit_task' ? 'EDIT' : 'DELETE',
+        body: intent.body,
+        strict: intent.intent === 'complete_task' && intent.strict === true,
       });
     }
     return this.runRead(input, intent, 'IDLE');
@@ -2029,6 +2066,14 @@ export class ConversationService {
       // "título viagem", "valor 800", "sem alvo", "prazo 12/2026" (meta) ou "nome x", "valor mensal 150" (reserva).
       return this.fillPendingField({ input, session, text });
     }
+    if (isTaskChangeDraft(pendingDraft) && pendingDraft.pendingField === 'taskChoice' && !awaiting && (intent === null || /^\d/.test(text))) {
+      // Tarefa: número escolhe; texto vira busca (contrato 12.2, D5). Comando conhecido segue a regra do motor.
+      return this.fillPendingField({ input, session, text });
+    }
+    if (isTaskChangeDraft(pendingDraft) && pendingDraft.action === 'EDIT' && pendingDraft.pendingField !== 'taskChoice' && !intent) {
+      // "título lavar o carro", "data 12/12", "sem data" — também depois da prévia, para mudar mais de um campo.
+      return this.fillPendingField({ input, session, text });
+    }
     // Texto que começa com número é a resposta pedida (nome, descrição, quantidade, data), não um comando (contrato 4).
     if (!awaiting && startsWithNumericAnswer(pendingDraft) && /^\d/.test(text)) {
       return this.fillPendingField({ input, session, text });
@@ -2125,6 +2170,12 @@ export class ConversationService {
     }
     if (isTargetChangeDraft(draft)) {
       return this.answerTargetChange(userId, draft, value, today);
+    }
+    if (isTaskChangeDraft(draft)) {
+      return this.answerTaskChange(userId, draft, value, today);
+    }
+    if (draft.kind === 'TASK') {
+      return this.answerTask(draft, value);
     }
     if (draft.kind === 'GOAL') {
       return this.answerGoal(userId, draft, value);
@@ -2551,6 +2602,12 @@ export class ConversationService {
     }
     if (isTargetChangeDraft(draft)) {
       return this.applyTargetChange(userId, draft);
+    }
+    if (isTaskChangeDraft(draft)) {
+      return this.applyTaskChange(userId, draft);
+    }
+    if (draft.kind === 'TASK') {
+      return this.applyTask(userId, draft);
     }
     if (draft.kind === 'GOAL') {
       return this.applyGoal(userId, draft);
@@ -3269,6 +3326,353 @@ export class ConversationService {
           : RC_REPLIES.installmentChanged;
   }
 
+  // ---------- tarefas no bot (contrato 12.2) ----------
+
+  /**
+   * Tarefa nova (contrato 12.2, D3): sem pergunta de data — "sem data" é estado normal. Data vem só de
+   * token no próprio corpo ("hoje", dd/mm); corpo vazio pergunta o nome uma vez. Sem gate de plano:
+   * tarefas não têm limite (decisão do contrato, diferente de metas/reservas).
+   */
+  private async startTaskDraft(args: { input: ConversationInput; body: string }): Promise<ConversationReply> {
+    const { input, body } = args;
+    const today = await this.todayYmd(input.userId, input.receivedAt);
+    const trimmed = body.trim();
+
+    // Data embutida no corpo: o primeiro token de data sai do nome (parseDateToken aceita hoje/ontem/anteontem/dd/mm[/aaaa]).
+    const tokens = splitTokens(trimmed);
+    let dueDate: string | null = null;
+    let invalidDate = false;
+    let dateSeen = false;
+    const kept: string[] = [];
+    for (const token of tokens) {
+      const parsed = dateSeen ? null : parseDateToken(token, today);
+      if (parsed === null) {
+        kept.push(token);
+      } else if (parsed.kind === 'INVALID') {
+        invalidDate = true;
+        dateSeen = true;
+      } else {
+        dueDate = parsed.ymd;
+        dateSeen = true;
+      }
+    }
+    if (invalidDate) {
+      await this.recordEvent(input, 'create_task', ConversationOutcome.ERROR);
+      return this.reply('ERROR', 'IDLE', REPLIES.invalidDate);
+    }
+    const title = kept.join(' ').trim();
+
+    if (title.length > 0 && title.length < TASK_TITLE_MIN) {
+      await this.recordEvent(input, 'create_task', ConversationOutcome.ERROR);
+      return this.reply('ERROR', 'IDLE', TASK_REPLIES.titleShort);
+    }
+    if (title.length > TASK_TITLE_MAX) {
+      await this.recordEvent(input, 'create_task', ConversationOutcome.ERROR);
+      return this.reply('ERROR', 'IDLE', TASK_REPLIES.titleLong);
+    }
+    const draft: TaskDraft = {
+      kind: 'TASK',
+      title: title.length > 0 ? title : null,
+      dueDate,
+      pendingField: title.length > 0 ? null : 'title',
+    };
+    return this.saveNewDraft({ input, intent: 'create_task', draft, today });
+  }
+
+  /** Resposta ao nome da tarefa nova (única pergunta do rascunho, D3). */
+  private async answerTask(draft: TaskDraft, value: string): Promise<PendingAnswer> {
+    const text = value.trim();
+    if (text.length < TASK_TITLE_MIN) {
+      return { status: 'ASK', outcome: ConversationOutcome.UNRECOGNIZED, question: TASK_REPLIES.askTaskTitle, prefix: TASK_REPLIES.titleShort };
+    }
+    if (text.length > TASK_TITLE_MAX) {
+      return { status: 'ERROR', text: TASK_REPLIES.titleLong };
+    }
+    draft.title = text;
+    draft.pendingField = null;
+    return { status: 'UPDATED' };
+  }
+
+  /**
+   * Concluir/editar/apagar tarefa (contrato 12.2, D5): mesma máquina dos 8a/8b. `strict` é a busca por
+   * título EXATO do caminho sem a palavra "tarefa" ("terminei pagar luz", D2).
+   */
+  private async startTaskChange(args: {
+    input: ConversationInput;
+    action: 'COMPLETE' | 'EDIT' | 'DELETE';
+    body: string;
+    strict: boolean;
+  }): Promise<ConversationReply> {
+    const { input, action, body, strict } = args;
+    const intent = action === 'COMPLETE' ? 'complete_task' : action === 'EDIT' ? 'edit_task' : 'delete_task';
+    const draft: TaskChangeDraft = {
+      kind: 'TASK_CHANGE',
+      action,
+      candidateIds: [],
+      targetId: null,
+      targetUpdatedAt: null,
+      changes: {},
+      pendingField: 'taskChoice',
+    };
+    if (body.length > 0) {
+      const found = await this.searchTasks(input.userId, action, body, strict);
+      if (found.length === 0) {
+        await this.recordEvent(input, intent, ConversationOutcome.RECOGNIZED);
+        return this.reply('INFO', 'IDLE', TASK_REPLIES.taskNotFound);
+      }
+      draft.candidateIds = found.map((candidate) => candidate.id);
+    }
+    const today = await this.todayYmd(input.userId, input.receivedAt);
+    return this.saveNewDraft({ input, intent, draft, today });
+  }
+
+  /**
+   * Busca de tarefa (D5): concluir só vê pendente/em andamento; editar e apagar veem todas. Termo sem
+   * acento e caixa filtrado em memória (como nos 8a/8b), até 5, mais recentes primeiro.
+   */
+  private async searchTasks(
+    userId: string,
+    action: 'COMPLETE' | 'EDIT' | 'DELETE',
+    body: string,
+    strict: boolean,
+  ): Promise<TaskCandidate[]> {
+    const term = normalize(body.trim());
+    if (term.length === 0) {
+      return [];
+    }
+    const rows = await this.prisma.task.findMany({
+      where: action === 'COMPLETE' ? { userId, status: { in: [TaskStatus.PENDING, TaskStatus.IN_PROGRESS] } } : { userId },
+      select: TASK_CHANGE_SELECT,
+      orderBy: { updatedAt: 'desc' },
+    });
+    const matches = strict ? (title: string) => taskTitleEquals(title, term) : (title: string) => matchesTaskTitle(title, term);
+    return rows.filter((row) => matches(row.title)).slice(0, TASK_CHANGE_MAX_CANDIDATES).map(toTaskCandidate);
+  }
+
+  /** Tarefa do dono pelo id (id + userId, nunca só o id). dueDate vira 'AAAA-MM-DD' (meia-noite UTC). */
+  private async loadTaskCandidate(userId: string, id: string): Promise<TaskCandidate | null> {
+    const row = await this.prisma.task.findFirst({ where: { id, userId }, select: TASK_CHANGE_SELECT });
+    return row === null ? null : toTaskCandidate(row);
+  }
+
+  /** Lista numerada dos candidatos que ainda existem (sumido sai da lista, numeração preserva a ordem). */
+  private async taskListText(userId: string, ids: string[], today: string): Promise<string> {
+    const rows = await this.prisma.task.findMany({ where: { userId, id: { in: ids } }, select: TASK_CHANGE_SELECT });
+    const byId = new Map(rows.map((row) => [row.id, toTaskCandidate(row)]));
+    const lines = ids
+      .map((id, index) => {
+        const candidate = byId.get(id);
+        return candidate ? formatTaskLine(index, candidate, today) : null;
+      })
+      .filter((line): line is string => line !== null);
+    return [TASK_REPLIES.pickHeaderTask, ...lines].join('\n');
+  }
+
+  /** Resposta da lista (número ou nova busca) e da etapa de editar (uma mudança por mensagem, como no 8a/8b). */
+  private async answerTaskChange(
+    userId: string,
+    draft: TaskChangeDraft,
+    value: string,
+    today: string,
+  ): Promise<PendingAnswer> {
+    if (draft.pendingField === 'taskChoice') {
+      if (draft.candidateIds.length === 0) {
+        // Comando sem termo ("apagar tarefa"): o texto seguinte é a busca.
+        const found = await this.searchTasks(userId, draft.action, value, false);
+        if (found.length === 0) {
+          return { status: 'ERROR', text: TASK_REPLIES.taskNotFound };
+        }
+        draft.candidateIds = found.map((candidate) => candidate.id);
+        return { status: 'UPDATED' };
+      }
+      const chosen = /^[1-5]$/.test(value) ? draft.candidateIds[Number(value) - 1] : undefined;
+      if (chosen === undefined) {
+        return {
+          status: 'ASK',
+          outcome: ConversationOutcome.UNRECOGNIZED,
+          question: await this.taskListText(userId, draft.candidateIds, today),
+        };
+      }
+      const row = await this.loadTaskCandidate(userId, chosen);
+      if (row === null) {
+        return { status: 'ERROR', text: TASK_REPLIES.taskGone };
+      }
+      if (draft.action === 'COMPLETE' && row.status === TaskStatus.DONE) {
+        return { status: 'ERROR', text: TASK_REPLIES.taskAlreadyDone };
+      }
+      draft.targetId = row.id;
+      draft.targetUpdatedAt = row.updatedAt.toISOString();
+      draft.candidateIds = [];
+      draft.pendingField = draft.action === 'EDIT' ? 'change' : null;
+      return { status: 'UPDATED' };
+    }
+    if (draft.targetId === null) {
+      return { status: 'ERROR', text: TASK_REPLIES.taskGone };
+    }
+    const parsed = parseTaskChange(value, today);
+    if (parsed.ok === false) {
+      return { status: 'ERROR', text: parsed.text };
+    }
+    if (parsed.field === 'title') {
+      draft.changes.title = parsed.text;
+    } else {
+      draft.changes.dueDate = parsed.ymd;
+    }
+    draft.pendingField = null;
+    return { status: 'UPDATED' };
+  }
+
+  /** Prévia neutra (D8): apagar leva subtarefas; concluir recorrente cria a próxima (avisos da tela). */
+  private async taskChangeText(userId: string, draft: TaskChangeDraft, today: string): Promise<string> {
+    const target = draft.targetId === null ? null : await this.loadTaskCandidate(userId, draft.targetId);
+    if (target === null) {
+      return TASK_REPLIES.taskGone;
+    }
+    const described = describeTask(target, today);
+    if (draft.action === 'DELETE') {
+      return [
+        `Apagar tarefa: ${described}.`,
+        TASK_REPLIES.taskDeleteNote,
+        TASK_REPLIES.deleteWarning,
+        TASK_REPLIES.deleteNeedsWord,
+      ].join('\n');
+    }
+    if (draft.action === 'COMPLETE') {
+      const lines = [`Concluir tarefa: ${described}.`];
+      if (target.isRecurring) {
+        lines.push(TASK_REPLIES.recurringNote);
+      }
+      lines.push(TASK_REPLIES.completeConfirm);
+      return lines.join('\n');
+    }
+    const lines: string[] = [`Editar tarefa: ${described}.`];
+    let changed = false;
+    if (draft.changes.title !== undefined && draft.changes.title !== target.title) {
+      lines.push(`Título: ${target.title} → ${draft.changes.title}`);
+      changed = true;
+    }
+    if (draft.changes.dueDate !== undefined) {
+      const before = taskDateLabel(target.dueDate, today);
+      const after = taskDateLabel(draft.changes.dueDate, today);
+      if (before !== after) {
+        lines.push(`Data: ${before} → ${after}`);
+        changed = true;
+      }
+    }
+    if (!changed) {
+      return TASK_REPLIES.nothingToChange;
+    }
+    lines.push(TASK_REPLIES.editConfirm);
+    return lines.join('\n');
+  }
+
+  /** Criação pelo mesmo serviço da tela (CreateTaskDto): data meia-noite UTC, como gravar na tela. */
+  private async applyTask(userId: string, draft: TaskDraft): Promise<AppliedAction> {
+    if (draft.title === null) {
+      throw new Error('rascunho de tarefa sem nome');
+    }
+    const task = await this.tasks.create(userId, {
+      title: draft.title,
+      dueDate: draft.dueDate === null ? undefined : `${draft.dueDate}T00:00:00.000Z`,
+    });
+    return { text: `Criei a tarefa "${draft.title}".`, data: { taskId: task.id }, resultRef: task.id };
+  }
+
+  /**
+   * Grava pelo TasksService da tela (D5): COMPLETE passa pelo update, que marca completedAt, cuida da
+   * streak e gera a próxima ocorrência. Relê com id + userId; conflito de updatedAt recusa (padrão 8b).
+   */
+  private async applyTaskChange(userId: string, draft: TaskChangeDraft): Promise<AppliedAction> {
+    const task = draft.targetId === null ? null : await this.loadTaskCandidate(userId, draft.targetId);
+    if (task === null) {
+      throw new NotFoundException(TASK_REPLIES.taskGone);
+    }
+    if (task.updatedAt.toISOString() !== draft.targetUpdatedAt) {
+      throw new ConflictException(TASK_REPLIES.taskChanged);
+    }
+    if (draft.action === 'DELETE') {
+      await this.tasks.remove(userId, task.id);
+      return {
+        text: `Apaguei a tarefa "${task.title}". ${TASK_REPLIES.taskDeleteNote}`,
+        data: { taskId: task.id },
+        resultRef: task.id,
+      };
+    }
+    if (draft.action === 'COMPLETE') {
+      if (task.status === TaskStatus.DONE) {
+        throw new ConflictException(TASK_REPLIES.taskAlreadyDone);
+      }
+      await this.tasks.update(userId, task.id, { status: TaskStatus.DONE });
+      const recurrence = task.isRecurring ? ` ${TASK_REPLIES.recurringNote}` : '';
+      return { text: `Concluí a tarefa "${task.title}".${recurrence}`, data: { taskId: task.id }, resultRef: task.id };
+    }
+    const dto: UpdateTaskDto = {};
+    if (draft.changes.title !== undefined) dto.title = draft.changes.title;
+    if (draft.changes.dueDate !== undefined) {
+      dto.dueDate = draft.changes.dueDate === null ? null : `${draft.changes.dueDate}T00:00:00.000Z`;
+    }
+    await this.tasks.update(userId, task.id, dto);
+    return { text: `Alterei a tarefa "${task.title}".`, data: { taskId: task.id }, resultRef: task.id };
+  }
+
+  /**
+   * Listas de tarefa (contrato 12.2, D4): pendentes primeiro atrasadas (ordenação do banco: dueDate asc
+   * com nulo por último no Postgres), de hoje, atrasadas e concluídas. Até 10 linhas, "+N outras".
+   */
+  private async tasksReply(userId: string, mode: 'ALL' | 'TODAY' | 'OVERDUE' | 'DONE', now: Date): Promise<ConversationReply> {
+    const today = await this.todayYmd(userId, now);
+    const finished = { status: { in: [TaskStatus.DONE, TaskStatus.CANCELLED] } };
+    const open = { status: { in: [TaskStatus.PENDING, TaskStatus.IN_PROGRESS] } };
+    const rows =
+      mode === 'DONE'
+        ? await this.prisma.task.findMany({
+            where: { userId, ...finished },
+            select: { title: true, dueDate: true },
+            orderBy: { completedAt: 'desc' },
+          })
+        : mode === 'TODAY'
+          ? await this.prisma.task.findMany({
+              where: {
+                userId,
+                ...open,
+                dueDate: {
+                  gte: new Date(`${today}T00:00:00.000Z`),
+                  lt: addDaysUtc(new Date(`${today}T00:00:00.000Z`), 1),
+                },
+              },
+              select: { title: true, dueDate: true },
+              orderBy: { title: 'asc' },
+            })
+          : mode === 'OVERDUE'
+            ? await this.prisma.task.findMany({
+                where: { userId, ...open, dueDate: { lt: new Date(`${today}T00:00:00.000Z`) } },
+                select: { title: true, dueDate: true },
+                orderBy: { dueDate: 'asc' },
+              })
+            : await this.prisma.task.findMany({
+                where: { userId, ...open },
+                select: { title: true, dueDate: true },
+                orderBy: [{ dueDate: 'asc' }, { title: 'asc' }],
+              });
+
+    const header =
+      mode === 'DONE' ? TASK_READ_TEXT.headerDone : mode === 'TODAY' ? TASK_READ_TEXT.headerToday : mode === 'OVERDUE' ? TASK_READ_TEXT.headerOverdue : TASK_READ_TEXT.headerAll;
+    const empty =
+      mode === 'DONE' ? TASK_READ_TEXT.emptyDone : mode === 'TODAY' ? TASK_READ_TEXT.emptyToday : mode === 'OVERDUE' ? TASK_READ_TEXT.emptyOverdue : TASK_READ_TEXT.emptyAll;
+    if (rows.length === 0) {
+      return this.infoReply(empty, {});
+    }
+    const shown = rows.slice(0, TASK_LIST_MAX_ITEMS);
+    const lines = shown.map((row, index) => {
+      const ymd = row.dueDate === null ? null : row.dueDate.toISOString().slice(0, 10);
+      return `${index + 1}) ${truncate(row.title)} · ${taskDateLabel(ymd, today)}`;
+    });
+    if (rows.length > shown.length) {
+      lines.push(`+${rows.length - shown.length} ${TASK_READ_TEXT.moreSuffix}`);
+    }
+    return this.infoReply([header, ...lines].join('\n'), {});
+  }
+
   private async applyTransaction(userId: string, draft: ExpenseOrIncomeDraft, categoryName: string | null): Promise<AppliedAction> {
     const created = await this.transactions.create(userId, {
       type: draft.type,
@@ -3483,6 +3887,14 @@ export class ConversationService {
         return this.listCardsReply(userId);
       case 'categories':
         return this.categoriesReply(userId);
+      case 'tasks':
+        return this.tasksReply(userId, 'ALL', now);
+      case 'tasks_today':
+        return this.tasksReply(userId, 'TODAY', now);
+      case 'tasks_overdue':
+        return this.tasksReply(userId, 'OVERDUE', now);
+      case 'tasks_done':
+        return this.tasksReply(userId, 'DONE', now);
       case 'help':
         return this.reply('HELP', 'IDLE', REPLIES.help);
       default:
@@ -3829,7 +4241,7 @@ export class ConversationService {
     const draft = session.draft as unknown as SessionDraft;
     const view = await this.toDraftView(session);
     if (session.state === ConversationState.COLLECTING_FIELDS) {
-      const question = options.question ?? (await this.questionFor(session.userId, draft));
+      const question = options.question ?? (await this.questionFor(session.userId, draft, today));
       return {
         kind: 'ASK_FIELD',
         state: ConversationState.COLLECTING_FIELDS,
@@ -3859,6 +4271,12 @@ export class ConversationService {
     }
     if (isTargetChangeDraft(draft)) {
       return this.targetChangeText(session.userId, draft);
+    }
+    if (isTaskChangeDraft(draft)) {
+      return this.taskChangeText(session.userId, draft, today);
+    }
+    if (draft.kind === 'TASK') {
+      return taskDraftText(draft, today);
     }
     if (draft.kind === 'ENVELOPE') {
       return envelopeDraftText({
@@ -3932,7 +4350,7 @@ export class ConversationService {
     });
   }
 
-  private async questionFor(userId: string, draft: SessionDraft): Promise<string> {
+  private async questionFor(userId: string, draft: SessionDraft, today: string): Promise<string> {
     if (isTransactionChangeDraft(draft)) {
       if (draft.pendingField === 'change') return TX_REPLIES.askChange;
       if (draft.candidateIds.length === 0) return TX_REPLIES.askWhich;
@@ -3956,6 +4374,14 @@ export class ConversationService {
               : RC_REPLIES.askWhichInstallment;
       }
       return this.targetListText(userId, draft.kind, draft.candidateIds, draft.hasMore === true);
+    }
+    if (isTaskChangeDraft(draft)) {
+      if (draft.pendingField === 'change') return TASK_REPLIES.askChangeTask;
+      if (draft.candidateIds.length === 0) return TASK_REPLIES.askWhichTask;
+      return this.taskListText(userId, draft.candidateIds, today);
+    }
+    if (draft.kind === 'TASK') {
+      return TASK_REPLIES.askTaskTitle;
     }
     if (draft.kind === 'RECURRING') {
       if (draft.pendingField === 'description') return REPLIES.askDraftDescription;
@@ -4094,6 +4520,65 @@ export class ConversationService {
         changeAction: draft.action,
         pendingField: draft.pendingField,
         rows: rows.length > 0 ? rows : [{ label: fallbackLabel, value: draft.targetId === null ? 'a escolher' : 'escolhido' }],
+      };
+    }
+
+    if (isTaskChangeDraft(draft)) {
+      // Prévia da tarefa (contrato 12.2, D5): relida com id + userId; sumida tem linha neutra, a aplicação recusa depois.
+      const today = await this.todayYmd(session.userId, new Date());
+      const target =
+        draft.targetId !== null && (draft.action !== 'EDIT' || Object.keys(draft.changes).length > 0)
+          ? await this.loadTaskCandidate(session.userId, draft.targetId)
+          : null;
+      const verb = draft.action === 'DELETE' ? 'Apagar' : draft.action === 'COMPLETE' ? 'Concluir' : 'Editar';
+      const rows: DraftView['rows'] = [];
+      if (target !== null) {
+        if (draft.action === 'DELETE') {
+          rows.push(
+            { label: 'Tarefa', value: target.title },
+            { label: 'Data', value: taskDateLabel(target.dueDate, today) },
+            { label: 'Aviso', value: TASK_REPLIES.taskDeleteNote },
+          );
+        } else if (draft.action === 'COMPLETE') {
+          rows.push({ label: 'Tarefa', value: target.title }, { label: 'Data', value: taskDateLabel(target.dueDate, today) });
+          if (target.isRecurring) {
+            rows.push({ label: 'Aviso', value: TASK_REPLIES.recurringNote });
+          }
+        } else {
+          if (draft.changes.title !== undefined && draft.changes.title !== target.title) {
+            rows.push({ label: 'Título', value: `${target.title} → ${draft.changes.title}` });
+          }
+          if (draft.changes.dueDate !== undefined) {
+            const before = taskDateLabel(target.dueDate, today);
+            const after = taskDateLabel(draft.changes.dueDate ?? null, today);
+            if (before !== after) {
+              rows.push({ label: 'Data', value: `${before} → ${after}` });
+            }
+          }
+        }
+      }
+      return {
+        ...base,
+        kind: 'TASK_CHANGE',
+        title: `${verb} tarefa`,
+        changeAction: draft.action,
+        pendingField: draft.pendingField,
+        rows: rows.length > 0 ? rows : [{ label: 'Tarefa', value: draft.targetId === null ? 'a escolher' : 'escolhido' }],
+      };
+    }
+
+    if (draft.kind === 'TASK') {
+      const taskToday = await this.todayYmd(session.userId, new Date());
+      return {
+        ...base,
+        kind: 'TASK',
+        title: 'Tarefa',
+        pendingField: draft.pendingField,
+        rows: [
+          { label: 'Nome', value: draft.title ? truncate(draft.title) : 'a informar' },
+          { label: 'Data', value: draft.dueDate === null ? 'sem data' : taskDateLabel(draft.dueDate, taskToday) },
+          ...reviewRows(draft.reviewReason),
+        ],
       };
     }
 
@@ -4445,6 +4930,35 @@ const TX_SELECT = {
 const TX_SEARCH_LIMIT = 2000;
 
 /** Campos do editar/apagar meta e reserva (contrato 8b): o mínimo para listar, prévia e conflito. */
+/** Campos lidos para candidatos, listas e prévias de tarefa (contrato 12.2): só o que o motor mostra. */
+const TASK_CHANGE_SELECT = {
+  id: true,
+  title: true,
+  status: true,
+  dueDate: true,
+  isRecurring: true,
+  updatedAt: true,
+} as const;
+
+/** Linha de tarefa para o motor: dueDate (meia-noite UTC) vira 'AAAA-MM-DD' e o resto passa igual. */
+function toTaskCandidate(row: {
+  id: string;
+  title: string;
+  status: 'PENDING' | 'IN_PROGRESS' | 'DONE' | 'CANCELLED';
+  dueDate: Date | null;
+  isRecurring: boolean;
+  updatedAt: Date;
+}): TaskCandidate {
+  return {
+    id: row.id,
+    title: row.title,
+    status: row.status,
+    dueDate: row.dueDate === null ? null : row.dueDate.toISOString().slice(0, 10),
+    isRecurring: row.isRecurring,
+    updatedAt: row.updatedAt,
+  };
+}
+
 const GOAL_CHANGE_SELECT = {
   id: true,
   title: true,
@@ -4651,6 +5165,9 @@ function numberedOptions(draft: SessionDraft): string[] {
   }
   if (isTargetChangeDraft(draft)) {
     return [];
+  }
+  if (isTaskChangeDraft(draft)) {
+    return draft.pendingField === 'taskChoice' ? draft.candidateIds : [];
   }
   if (draft.kind === 'GOAL' || draft.kind === 'ENVELOPE' || draft.kind === 'CREDIT_LIMIT' || draft.kind === 'RECURRING' || draft.kind === 'INSTALLMENT' || draft.kind === 'CARD_RENAME' || draft.kind === 'CARD_CREATE' || draft.kind === 'CATEGORY_CREATE' || draft.kind === 'CATEGORY_CHANGE' || draft.kind === 'CARD_PICK') {
     return [];
@@ -4890,7 +5407,7 @@ function isDiscardError(error: unknown): boolean {
 /** Texto do rascunho descartado por erro 4xx. Limite do plano usa a mensagem da própria exceção. */
 /** Confirmar uma ediçao sem nenhuma mudanca nao grava (contratos 8a e 8b): lançamento, meta ou reserva. */
 function isEditWithoutChanges(draft: unknown): boolean {
-  if (!isTransactionChangeDraft(draft) && !isTargetChangeDraft(draft)) {
+  if (!isTransactionChangeDraft(draft) && !isTargetChangeDraft(draft) && !isTaskChangeDraft(draft)) {
     return false;
   }
   return draft.action === 'EDIT' && draft.targetId !== null && Object.keys(draft.changes).length === 0;
@@ -4930,6 +5447,10 @@ function discardText(kind: DraftKind, error: unknown): string {
           : kind === 'RECURRING_CHANGE'
             ? RC_REPLIES.recurringGone
             : RC_REPLIES.installmentGone;
+  }
+  if (kind === 'TASK' || kind === 'TASK_CHANGE') {
+    // Tarefa sumiu ou o dominio recusou: mensagem conhecida passa; o resto e a da tarefa sumida (contrato 12.2).
+    return error instanceof HttpException ? error.message : TASK_REPLIES.taskGone;
   }
   if (kind === 'ENVELOPE') {
     // Nome repetido (corrida com a tela): o domínio devolve a mensagem conhecida; as demais recusas são genéricas.

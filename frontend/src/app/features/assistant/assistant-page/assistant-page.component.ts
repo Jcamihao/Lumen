@@ -631,6 +631,10 @@ export class AssistantPageComponent {
       // O mesmo campo pede meta/reserva (8b) ou conta fixa/parcelado (8c): o kind diz qual.
       return kind === "RECURRING_CHANGE" || kind === "INSTALLMENT_CHANGE" ? "conta fixa ou parcelado" : "meta ou reserva";
     }
+    if (field === "taskChoice") {
+      // Concluir/editar/apagar tarefa (12.2): escolha por número ou nome, como no 8b.
+      return "tarefa";
+    }
     return PENDING_FIELD_LABELS[field];
   }
 

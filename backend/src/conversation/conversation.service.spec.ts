@@ -250,6 +250,8 @@ describe('ConversationService', () => {
       assistant as unknown as Deps[10],
       { update: jest.fn() } as unknown as Deps[11],
       financeCategories as unknown as Deps[12],
+      // 12.2: tarefas não são exercitadas neste spec; o mock só fecha o construtor.
+      { create: jest.fn(), update: jest.fn(), remove: jest.fn() } as unknown as Deps[13],
     );
   });
 

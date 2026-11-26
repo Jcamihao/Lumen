@@ -14,10 +14,13 @@ import { LifeApiService } from './life-api.service';
 describe('LifeApiService: reproducao da fila de usuario sem o espelho de ciclo', () => {
   let service: LifeApiService;
   let httpMock: HttpTestingController;
-  const reconcileUser = jasmine.createSpy('reconcileUser');
+  // Spy por teste: com o spy do describe a ordem aleatoria do karma decide o resultado
+  // ("payload velho" chama reconcileUser; "so com espelho" exige zero chamadas).
+  let reconcileUser: jasmine.Spy;
   const base = `${environment.apiBaseUrl}/users/me`;
 
   beforeEach(() => {
+    reconcileUser = jasmine.createSpy('reconcileUser');
     TestBed.configureTestingModule({
       providers: [
         provideHttpClient(),
