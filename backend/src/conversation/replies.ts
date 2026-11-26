@@ -61,7 +61,8 @@ export const REPLIES = {
     'Início: "como está o meu saldo?", "resumo do mês", "o que vence esta semana".\n' +
     'Finanças: "gastei 50 no mercado", "recebi 3000 de salario", "caiu 500 do freela", "comprei um celular em 10x de 150", "gastos com mercado".\n' +
     'Cartão: "como está meu cartão?", "meus cartões", "definir limite do cartão 5000".\n' +
-    'Metas: "minhas metas", "coloquei 200 na minha caixinha", "criar meta viagem".',
+    'Metas: "minhas metas", "coloquei 200 na minha caixinha", "criar meta viagem".\n' +
+    'Tarefas: "minhas tarefas", "criar tarefa pagar luz", "concluir tarefa pagar luz".',
   importReceipt:
     'Para importar uma nota, abra Importações e envie a foto ou o PDF. ' +
     'A leitura é feita aqui no Lumen e você confere tudo antes de gravar.',

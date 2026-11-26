@@ -8,6 +8,7 @@ import { EnvelopesModule } from '../envelopes/envelopes.module';
 import { GoalsModule } from '../goals/goals.module';
 import { InstallmentsModule } from '../installments/installments.module';
 import { RecurringTransactionsModule } from '../recurring-transactions/recurring-transactions.module';
+import { TasksModule } from '../tasks/tasks.module';
 import { TransactionsModule } from '../transactions/transactions.module';
 import { ConversationController } from './conversation.controller';
 import { ConversationService } from './conversation.service';
@@ -24,6 +25,7 @@ import { ConversationService } from './conversation.service';
     BillingModule,
     AssistantModule,
     CreditCardsModule,
+    TasksModule,
   ],
   controllers: [ConversationController],
   providers: [ConversationService],

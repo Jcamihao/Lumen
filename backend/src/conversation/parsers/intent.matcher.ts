@@ -14,6 +14,10 @@ export type ReadIntent =
   | 'goals'
   | 'envelopes'
   | 'list_cards'
+  | 'tasks'
+  | 'tasks_today'
+  | 'tasks_overdue'
+  | 'tasks_done'
   | 'help';
 
 /**
@@ -32,6 +36,17 @@ const FINANCE_READ_PHRASES: Array<{ intent: ReadIntent; phrases: string[] }> = [
     intent: 'envelopes',
     phrases: ['minhas reservas', 'reservas', 'como esta minha reserva', 'envelopes'],
   },
+];
+
+/** Consultas de tarefas (contrato 12.2, D4): as mesmas regras de "curto com sobra" das finanças. */
+const TASK_READ_PHRASES: Array<{ intent: ReadIntent; phrases: string[] }> = [
+  {
+    intent: 'tasks_today',
+    phrases: ['tarefas de hoje', 'minhas tarefas de hoje', 'o que tenho pra hoje', 'o que tenho para hoje'],
+  },
+  { intent: 'tasks_overdue', phrases: ['tarefas atrasadas', 'tarefas vencidas'] },
+  { intent: 'tasks_done', phrases: ['tarefas concluidas', 'tarefas feitas'] },
+  { intent: 'tasks', phrases: ['minhas tarefas', 'tarefas pendentes', 'tarefas', 'quais tarefas'] },
 ];
 
 export type IntentMatch =
@@ -57,7 +72,11 @@ export type IntentMatch =
         | 'edit_installment'
         | 'delete_installment';
       body: string;
-    };
+    }
+  // Tarefas no bot (contrato 12.2, D2): criar; concluir (strict = sem a palavra "tarefa", só título exato); editar/apagar.
+  | { intent: 'create_task'; body: string }
+  | { intent: 'complete_task'; body: string; strict?: true }
+  | { intent: 'edit_task' | 'delete_task'; body: string };
 
 const EXPENSE_VERBS = ['gastei', 'paguei', 'comprei'];
 
@@ -85,6 +104,9 @@ export function matchIntent(raw: string): IntentMatch | null {
 
   const cardWrite = matchCardWrite(raw, tokens, words);
   if (cardWrite) return cardWrite;
+
+  const taskWrite = matchTaskWrite(raw, tokens, words);
+  if (taskWrite) return taskWrite;
 
   const transactionChange = matchTransactionChange(raw, tokens, words);
   if (transactionChange) return transactionChange;
@@ -116,6 +138,8 @@ export function matchIntent(raw: string): IntentMatch | null {
   }
   const finance = matchFinanceRead(raw, phrase);
   if (finance) return finance;
+  const taskRead = matchFromPhraseTable(TASK_READ_PHRASES, raw, phrase);
+  if (taskRead) return taskRead;
   if (LIST_CARD_PHRASES.includes(phrase)) return { intent: 'list_cards' };
   const cardRead = matchCardRead(raw, tokens, words);
   if (cardRead) return cardRead;
@@ -179,7 +203,7 @@ function matchCardRead(raw: string, tokens: string[], words: string[]): IntentMa
 /** Criar e renomear cartao (9b-3, secao 7). Renomear exige "para" (sem ele, a frase segue o caminho de hoje). */
 const CARD_CREATE_PHRASES = ['criar cartao', 'novo cartao', 'adicionar cartao', 'cadastrar cartao'];
 /** "renomear X" so e cartao quando X nao e outro substantivo de financa ("renomear meta X para Y" e outro assunto). */
-const RENAME_NOT_CARD = new Set(['meta', 'metas', 'cofrinho', 'reserva', 'reservas', 'envelope', 'conta', 'contas', 'parcela', 'parcelas', 'parcelado', 'parcelados', 'compra', 'compras', 'lancamento', 'fixa', 'fixas']);
+const RENAME_NOT_CARD = new Set(['meta', 'metas', 'cofrinho', 'reserva', 'reservas', 'envelope', 'conta', 'contas', 'parcela', 'parcelas', 'parcelado', 'parcelados', 'compra', 'compras', 'lancamento', 'fixa', 'fixas', 'tarefa', 'tarefas']);
 
 function matchCardWrite(raw: string, tokens: string[], words: string[]): IntentMatch | null {
   if (raw.length > RAW_MAX_CHARS || tokens.length > NEW_WRITE_MAX_WORDS || raw.includes('?')) return null;
@@ -256,6 +280,51 @@ function matchTransactionChange(raw: string, tokens: string[], words: string[]):
 const NEW_WRITE_MAX_WORDS = 20;
 const RAW_MAX_CHARS = 500;
 
+/**
+ * Tarefas no bot (contrato 12.2, D2). "Criar/nova tarefa X" cria; "concluir/terminei/completei/fiz X" conclui
+ * (sem a palavra "tarefa" a busca é só por título EXATO); editar/apagar EXIGEM a palavra "tarefa"
+ * (sem ela o substantivo é ambíguo e fica com o 8a — lançamento).
+ */
+const TASK_COMMAND_MAX_WORDS = 12;
+const TASK_CREATE_PHRASES = ['criar tarefa', 'nova tarefa'];
+const TASK_COMPLETE_VERBS = new Set(['concluir', 'conclui', 'conclua', 'terminei', 'completei', 'fiz']);
+
+function matchTaskWrite(raw: string, tokens: string[], words: string[]): IntentMatch | null {
+  if (raw.length > RAW_MAX_CHARS || raw.includes('?')) return null;
+  const phrase = words.join(' ');
+  for (const expected of TASK_CREATE_PHRASES) {
+    if (!startsWithPhrase(phrase, expected)) continue;
+    if (words.length > NEW_WRITE_MAX_WORDS) return null;
+    return { intent: 'create_task', body: tokens.slice(expected.split(' ').length).join(' ').trim() };
+  }
+  if (tokens.length > TASK_COMMAND_MAX_WORDS) return null;
+  const action: 'complete_task' | 'edit_task' | 'delete_task' | null = TASK_COMPLETE_VERBS.has(words[0])
+    ? 'complete_task'
+    : TRANSACTION_EDIT_VERBS.includes(words[0])
+      ? 'edit_task'
+      : TRANSACTION_DELETE_VERBS.includes(words[0])
+        ? 'delete_task'
+        : null;
+  if (action === null) return null;
+  let rest = tokens.slice(1);
+  while (rest.length > 0 && CHANGE_ARTICLES.has(normalizeWord(rest[0]))) rest = rest.slice(1);
+  const noun = rest.length > 0 ? normalizeWord(rest[0]) : '';
+  const nounSaid = noun === 'tarefa' || noun === 'tarefas';
+  if (nounSaid) rest = rest.slice(1);
+  const body = rest.join(' ').trim();
+  if (action === 'complete_task') {
+    if (body.length === 0) {
+      // "concluir tarefa" solto pergunta qual; "concluir" sozinho é ambíguo demais e fica com a ajuda.
+      return nounSaid ? { intent: 'complete_task', body } : null;
+    }
+    // Sem a palavra "tarefa", corpo com número é provável lançamento ("fiz 50 no mercado"), não título.
+    if (!nounSaid && /\d/.test(body)) return null;
+    return { intent: 'complete_task', body, ...(nounSaid ? {} : { strict: true as const }) };
+  }
+  if (!nounSaid) return null;
+  return { intent: action, body };
+}
+
 /** As intenções novas (reserva, limite, conta fixa, parcelado) têm seu próprio limite de 20 palavras; não ampliam o matcher do 3b1. */
 function matchEnvelopeOrLimit(raw: string, tokens: string[], words: string[]): IntentMatch | null {
   if (raw.length > RAW_MAX_CHARS || tokens.length > NEW_WRITE_MAX_WORDS || raw.includes('?')) return null;
@@ -305,7 +374,16 @@ function matchEnvelopeOrLimit(raw: string, tokens: string[], words: string[]): I
  * "minhas metas estão boas?" e "parcelas do carro vale a pena" são conversa e vão ao Selah.
  */
 function matchFinanceRead(raw: string, phrase: string): IntentMatch | null {
-  for (const { intent, phrases } of FINANCE_READ_PHRASES) {
+  return matchFromPhraseTable(FINANCE_READ_PHRASES, raw, phrase);
+}
+
+/** Tabela de frases exatas (ou curtas com sobra, sem "?") — mesma regra do 3a para finanças e tarefas. */
+function matchFromPhraseTable(
+  table: Array<{ intent: ReadIntent; phrases: string[] }>,
+  raw: string,
+  phrase: string,
+): IntentMatch | null {
+  for (const { intent, phrases } of table) {
     for (const expected of phrases) {
       if (!startsWithPhrase(phrase, expected)) continue;
       const extraWords = phrase.slice(expected.length).split(' ').filter((word) => word.length > 0).length;

@@ -134,7 +134,7 @@ export function formatCandidateLine(index: number, candidate: TxCandidate): stri
   return `${index + 1}) ${formatCents(candidate.amountCents)} · ${candidate.description}${category} · ${formatDayMonth(candidate.date)}`;
 }
 
-/** Rascunho de apagar (lançamento, meta ou reserva): a confirmação só vale com a palavra "apagar" ou a flag do cartão. */
+/** Rascunho de apagar (lançamento, meta, reserva, conta fixa ou tarefa): a confirmação só vale com a palavra "apagar" ou a flag do cartão. */
 export function isDeleteChange(draft: unknown): boolean {
   const value = draft as { kind?: string; action?: string } | null;
   const kind = value?.kind ?? '';
@@ -143,7 +143,8 @@ export function isDeleteChange(draft: unknown): boolean {
     kind === 'GOAL_CHANGE' ||
     kind === 'ENVELOPE_CHANGE' ||
     kind === 'RECURRING_CHANGE' ||
-    kind === 'INSTALLMENT_CHANGE'
+    kind === 'INSTALLMENT_CHANGE' ||
+    kind === 'TASK_CHANGE'
   ) && value?.action === 'DELETE';
 }
 
