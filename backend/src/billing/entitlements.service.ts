@@ -4,7 +4,7 @@ import { GoalStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { currentMonthWindow, pickEffectivePlan } from './access.util';
 import { PlanLimitException } from './plan-limit.exception';
-import { getPlan, LimitedResource, PlanId } from './plans.catalog';
+import { getPlan, GROUP_PLANS, LimitedResource, PlanId } from './plans.catalog';
 
 export interface UsageLine {
   used: number;
@@ -41,13 +41,13 @@ export class EntitlementsService {
     ]);
     let lines = subscriptions;
     if (membership) {
-      // Membro de grupo (contrato 11, D6): a associação só faz a assinatura SHARED ativa do
-      // pagador valer para ele. So linhas SHARED do pagador entram — um INDIVIDUAL do pagador
-      // (1 seat) nunca empresta plano a membro; sem assinatura SHARED ativa, o membro ve FREE (D11).
-      const ownerShared = await this.prisma.subscription.findMany({
-        where: { ownerUserId: membership.ownerUserId, plan: 'SHARED' },
+      // Membro de grupo (contrato 11, D6; item 13): a associação faz as assinaturas de grupo
+      // (SHARED ou FAMILY) ativas do pagador valerem para ele. Linhas INDIVIDUAL do pagador
+      // nunca emprestam plano a membro; sem assinatura de grupo ativa, o membro ve FREE (D11).
+      const ownerGroup = await this.prisma.subscription.findMany({
+        where: { ownerUserId: membership.ownerUserId, plan: { in: [...GROUP_PLANS] } },
       });
-      lines = [...subscriptions, ...ownerShared];
+      lines = [...subscriptions, ...ownerGroup];
     }
     return pickEffectivePlan(lines, new Date());
   }

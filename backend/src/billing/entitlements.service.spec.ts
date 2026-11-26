@@ -152,24 +152,33 @@ describe('EntitlementsService', () => {
       const sharedOf = (overrides: Record<string, unknown> = {}) =>
         paidSub({ plan: 'SHARED', ...overrides });
 
+      it('membro de pagador com FAMILY ativo resolve FAMILY (item 13)', async () => {
+        const { prisma, service } = build(true);
+        prisma.groupMembership.findFirst.mockResolvedValue(membership());
+        prisma.subscription.findMany.mockImplementation(({ where }: any) =>
+          Promise.resolve(where.plan?.in !== undefined ? [paidSub({ plan: 'FAMILY' })] : []),
+        );
+        await expect(service.resolvePlan('u1')).resolves.toBe('FAMILY');
+      });
+
       it('membro de pagador com SHARED ativo resolve SHARED', async () => {
         const { prisma, service } = build(true);
         prisma.groupMembership.findFirst.mockResolvedValue(membership());
         prisma.subscription.findMany.mockImplementation(({ where }: any) =>
-          Promise.resolve(where.plan === 'SHARED' ? [sharedOf()] : []),
+          Promise.resolve(where.plan?.in !== undefined ? [sharedOf()] : []),
         );
         await expect(service.resolvePlan('u1')).resolves.toBe('SHARED');
       });
 
-      it('busca do pagador so traz linhas SHARED (INDIVIDUAL dele nao empresta plano)', async () => {
+      it('busca do pagador so traz linhas de grupo (SHARED ou FAMILY); INDIVIDUAL dele nao empresta plano', async () => {
         const { prisma, service } = build(true);
         prisma.groupMembership.findFirst.mockResolvedValue(membership());
         prisma.subscription.findMany.mockImplementation(({ where }: any) =>
-          Promise.resolve(where.plan === 'SHARED' ? [sharedOf()] : []),
+          Promise.resolve(where.plan?.in !== undefined ? [sharedOf()] : []),
         );
         await service.resolvePlan('u1');
         expect(prisma.subscription.findMany).toHaveBeenLastCalledWith({
-          where: { ownerUserId: 'owner-1', plan: 'SHARED' },
+          where: { ownerUserId: 'owner-1', plan: { in: ['SHARED', 'FAMILY'] } },
         });
       });
 
@@ -190,7 +199,7 @@ describe('EntitlementsService', () => {
         const { prisma, service } = build(true);
         prisma.groupMembership.findFirst.mockResolvedValue(membership());
         prisma.subscription.findMany.mockImplementation(({ where }: any) =>
-          Promise.resolve(where.plan === 'SHARED' ? [sharedOf()] : [paidSub()]),
+          Promise.resolve(where.plan?.in !== undefined ? [sharedOf()] : [paidSub()]),
         );
         await expect(service.resolvePlan('u1')).resolves.toBe('SHARED');
       });
@@ -199,7 +208,7 @@ describe('EntitlementsService', () => {
         const { prisma, service } = build(true);
         prisma.groupMembership.findFirst.mockResolvedValue(membership());
         prisma.subscription.findMany.mockImplementation(({ where }: any) =>
-          Promise.resolve(where.plan === 'SHARED' ? [sharedOf()] : []),
+          Promise.resolve(where.plan?.in !== undefined ? [sharedOf()] : []),
         );
         prisma.creditCard.count.mockResolvedValue(10);
         const err = await limitError(service.assertCanCreate('u1', 'creditCards'));

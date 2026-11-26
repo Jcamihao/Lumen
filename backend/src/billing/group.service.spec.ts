@@ -15,6 +15,7 @@ function matches(row: Row, where: Row): boolean {
     if (cond === null) return value === null || value === undefined;
     if (typeof cond === 'object' && cond instanceof Date) return value?.getTime() === cond.getTime();
     if (typeof cond === 'object' && cond !== null) {
+      if ('in' in cond) return cond.in.includes(value);
       if ('gt' in cond) return new Date(value).getTime() > new Date(cond.gt).getTime();
       return false;
     }
@@ -250,7 +251,7 @@ describe('GroupService (contrato 11, 11a)', () => {
       expect(view).toEqual({
         role: 'owner',
         planActive: true,
-        seats: 2,
+        seats: 4,
         members: [
           { id: expect.any(String), email: 'bruno@exemplo.com', name: 'Bruno', joinedAt: activeMember(db, 'user-a', 'user-b').joinedAt.toISOString() },
         ],
@@ -284,13 +285,13 @@ describe('GroupService (contrato 11, 11a)', () => {
       db.state.memberships.push(activeMember(db, 'user-a', 'user-b'));
 
       const view = await service.getGroup('user-a');
-      expect(view).toMatchObject({ role: 'owner', planActive: false, members: [{ email: 'bruno@exemplo.com' }] });
+      expect(view).toMatchObject({ role: 'owner', planActive: false, seats: 4, members: [{ email: 'bruno@exemplo.com' }] });
     });
 
     it('pagador novo sem membros nem convites: owner com listas vazias', async () => {
       const { service } = build();
       const view = await service.getGroup('user-a');
-      expect(view).toMatchObject({ role: 'owner', planActive: true, members: [], invites: [], seats: 2 });
+      expect(view).toMatchObject({ role: 'owner', planActive: true, members: [], invites: [], seats: 4 });
     });
 
     it('sem membros, sem convites pendentes e sem plano ativo: 404', async () => {
@@ -443,13 +444,47 @@ describe('GroupService (contrato 11, 11a)', () => {
       expect(row.acceptedAt).toBeNull();
     });
 
-    it('lugar ocupado (seats=2 => 1 membro): aceite extra ouve 409 (D2)', async () => {
-      const { db, service } = build();
-      db.state.memberships.push(activeMember(db, 'user-a', 'user-b'));
-      const { token } = pendingInvite(db, 'user-a', 'dani@exemplo.com');
+    describe('vagas do grupo pelo catalogo (item 13): 4 pessoas no total', () => {
+      const fillUpTo = (db: any, memberIds: string[]) =>
+        memberIds.forEach((id) => db.state.memberships.push(activeMember(db, 'user-a', id)));
+      const eva = (db: any) =>
+        db.state.users.push({ id: 'user-e', email: 'eva@exemplo.com', name: 'Eva' });
 
-      await expect(service.acceptInvite('user-d', token)).rejects.toBeInstanceOf(ConflictException);
-      expect(db.state.memberships.filter((m: Row) => m.leftAt === null)).toHaveLength(1);
+      it('Compartilhado: 3o e 4o membro entram; o 5o ouve 409 (D2)', async () => {
+        const { db, service } = build();
+        fillUpTo(db, ['user-b']);
+        const terceiro = pendingInvite(db, 'user-a', 'carla@exemplo.com');
+        await service.acceptInvite('user-c', terceiro.token);
+        const quarto = pendingInvite(db, 'user-a', 'dani@exemplo.com');
+        await service.acceptInvite('user-d', quarto.token);
+        expect(db.state.memberships.filter((m: Row) => m.leftAt === null)).toHaveLength(3);
+
+        eva(db);
+        const quinto = pendingInvite(db, 'user-a', 'eva@exemplo.com');
+        await expect(service.acceptInvite('user-e', quinto.token)).rejects.toBeInstanceOf(ConflictException);
+        expect(quinto.row.acceptedAt).toBeNull();
+      });
+
+      it('Família: mesmo limite de 4 pessoas; o 5o ouve 409', async () => {
+        const { db, service } = build();
+        db.state.subs = [sharedSub('user-a', { plan: 'FAMILY' })];
+        fillUpTo(db, ['user-b']);
+        const terceiro = pendingInvite(db, 'user-a', 'carla@exemplo.com');
+        await service.acceptInvite('user-c', terceiro.token);
+        const quarto = pendingInvite(db, 'user-a', 'dani@exemplo.com');
+        await service.acceptInvite('user-d', quarto.token);
+        expect(db.state.memberships.filter((m: Row) => m.leftAt === null)).toHaveLength(3);
+
+        eva(db);
+        const quinto = pendingInvite(db, 'user-a', 'eva@exemplo.com');
+        await expect(service.acceptInvite('user-e', quinto.token)).rejects.toBeInstanceOf(ConflictException);
+      });
+
+      it('pagador de Individual ativo nao gerencia grupo (403)', async () => {
+        const { db, service } = build();
+        db.state.subs = [sharedSub('user-z', { plan: 'INDIVIDUAL' })];
+        await expect(service.createInvite('user-z', { email: 'eva@exemplo.com' } as any)).rejects.toBeInstanceOf(ForbiddenException);
+      });
     });
 
     it('entrar sai do grupo anterior automaticamente (D5)', async () => {

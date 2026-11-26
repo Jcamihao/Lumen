@@ -1,0 +1,1 @@
+ALTER TYPE "BillingPlan" ADD VALUE 'FAMILY';

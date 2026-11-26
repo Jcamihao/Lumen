@@ -1,4 +1,5 @@
 import {
+  groupSeatsOf,
   GRACE_DAYS,
   SubscriptionLike,
   currentMonthWindow,
@@ -160,5 +161,26 @@ describe('currentMonthWindow', () => {
       '2028-02-01T03:00:00.000Z',
       '2028-03-01T03:00:00.000Z',
     ]);
+  });
+});
+
+describe('groupSeatsOf (item 13: vagas pelo catalogo, so grupos ativos)', () => {
+  it('sem assinatura de grupo ativa: 0 vagas', () => {
+    expect(groupSeatsOf([sub('ACTIVE', at(DAY))], now)).toBe(0);
+    expect(groupSeatsOf([], now)).toBe(0);
+  });
+
+  it('SHARED ativo: 4 vagas do catalogo', () => {
+    expect(groupSeatsOf([sub('ACTIVE', at(DAY), 'SHARED')], now)).toBe(4);
+  });
+
+  it('FAMILY ativo: 4 vagas do catalogo', () => {
+    expect(groupSeatsOf([sub('ACTIVE', at(DAY), 'FAMILY')], now)).toBe(4);
+  });
+
+  it('ignora grupo vencido e usa o maior seats entre os ativos', () => {
+    const vencido = sub('EXPIRED', null, 'FAMILY');
+    expect(groupSeatsOf([vencido], now)).toBe(0);
+    expect(groupSeatsOf([vencido, sub('ACTIVE', at(DAY), 'SHARED')], now)).toBe(4);
   });
 });

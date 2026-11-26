@@ -11,6 +11,7 @@ import { CreateGrantDto } from './dto/create-grant.dto';
 import { EntitlementsService, UsageReport } from './entitlements.service';
 import {
   getCatalog,
+  isGroupPlan,
   LimitedResource,
   PlanId,
 } from './plans.catalog';
@@ -53,7 +54,7 @@ export interface GrantView {
   id: string;
   email: string;
   name: string;
-  plan: 'INDIVIDUAL' | 'SHARED';
+  plan: 'INDIVIDUAL' | 'SHARED' | 'FAMILY';
   status: SubscriptionStatus;
   currentPeriodEnd: string | null;
   createdAt: string;
@@ -61,7 +62,7 @@ export interface GrantView {
 
 interface GrantRow {
   id: string;
-  plan: 'INDIVIDUAL' | 'SHARED';
+  plan: 'INDIVIDUAL' | 'SHARED' | 'FAMILY';
   status: SubscriptionStatus;
   currentPeriodEnd: Date | null;
   createdAt: Date;
@@ -84,7 +85,7 @@ export class BillingService {
     const catalog = getCatalog();
     return {
       enabled: this.isEnabled(),
-      plans: (['FREE', 'INDIVIDUAL', 'SHARED'] as const).map((id) => {
+      plans: (['FREE', 'INDIVIDUAL', 'SHARED', 'FAMILY'] as const).map((id) => {
         const p = catalog[id];
         return {
           id: p.id,
@@ -125,8 +126,8 @@ export class BillingService {
       }),
       this.prisma.groupMembership.count({ where: { ownerUserId: userId, leftAt: null } }),
     ]);
-    const ownSharedActive = subscriptions.some(
-      (s) => s.plan === 'SHARED' && subscriptionGrantsAccess(s, now),
+    const ownGroupActive = subscriptions.some(
+      (s) => isGroupPlan(s.plan) && subscriptionGrantsAccess(s, now),
     );
 
     let group: BillingGroupView | null = null;
@@ -135,8 +136,8 @@ export class BillingService {
         role: 'member',
         ownerFirstName: firstNameOf(memberMembership.owner.name),
       };
-    } else if (ownSharedActive || ownedActive > 0) {
-      // Pagador: tem SHARED ativo e/ou membros ativos (mesmo com o plano caido, para poder
+    } else if (ownGroupActive || ownedActive > 0) {
+      // Pagador: tem plano de grupo ativo e/ou membros ativos (mesmo com o plano caido, para poder
       // reassinar e reconvidar); as acoes de gestao continuam gateadas pela assinatura ativa.
       group = { role: 'owner', ownerFirstName: null };
     }
