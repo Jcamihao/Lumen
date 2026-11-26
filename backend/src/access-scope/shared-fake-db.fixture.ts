@@ -115,6 +115,7 @@ export function createSharedFakeDb(clockStart: Date) {
     financeCategory: table(state.categories, 'cat', undefined, { sharedGroupOwnerId: null, icon: null }),
     creditCard: table(state.cards, 'card', undefined, { sharedGroupOwnerId: null, archivedAt: null }),
     goalShare: { deleteMany: async () => ({ count: 0 }) },
+    envelopeShare: { deleteMany: async () => ({ count: 0 }) },
     $queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
       const sql = strings.join('?');
       const id = values[0];

@@ -23,7 +23,7 @@ type Row = Record<string, any>;
 function matches(row: Row, where: Row): boolean {
   return Object.entries(where).every(([key, cond]) => {
     if (key === 'OR') return (cond as Row[]).some((branch) => matches(row, branch));
-    if (key === 'goal') return matches(row.goal ?? {}, cond);
+    if (key === 'goal' || key === 'envelope') return matches(row[key] ?? {}, cond);
     const value = row[key];
     if (cond === null) return value === null || value === undefined;
     if (typeof cond === 'object' && cond instanceof Date) return value?.getTime() === cond.getTime();
@@ -49,6 +49,7 @@ function makeDb() {
     categories: [] as Row[],
     cards: [] as Row[],
     goalShares: [] as Row[],
+    envelopeShares: [] as Row[],
   };
 
   const withInclude = (row: Row, include?: Row): Row => {
@@ -173,6 +174,13 @@ function makeDb() {
       deleteMany: async ({ where }: any) => {
         const doomed = state.goalShares.filter((s) => matches(s, where));
         state.goalShares = state.goalShares.filter((s) => !doomed.includes(s));
+        return { count: doomed.length };
+      },
+    },
+    envelopeShare: {
+      deleteMany: async ({ where }: any) => {
+        const doomed = state.envelopeShares.filter((s) => matches(s, where));
+        state.envelopeShares = state.envelopeShares.filter((s) => !doomed.includes(s));
         return { count: doomed.length };
       },
     },
@@ -582,6 +590,24 @@ describe('GroupService (contrato 11, 11a)', () => {
       ]);
     });
 
+    it('entrar em outro grupo apaga as reservas compartilhadas de quem entra (criou ou recebeu)', async () => {
+      const { db, service } = build();
+      db.state.subs.push(sharedSub('user-z'));
+      db.state.memberships.push(activeMember(db, 'user-z', 'user-d'));
+      db.state.envelopeShares.push(
+        { envelopeId: 'e-d', memberUserId: 'user-a', envelope: { userId: 'user-d' } },
+        { envelopeId: 'e-z', memberUserId: 'user-d', envelope: { userId: 'user-z' } },
+        { envelopeId: 'e-z', memberUserId: 'user-c', envelope: { userId: 'user-z' } },
+      );
+      const { token } = pendingInvite(db, 'user-a', 'dani@exemplo.com');
+
+      await service.acceptInvite('user-d', token);
+
+      expect(db.state.envelopeShares.map((s: Row) => `${s.envelopeId}:${s.memberUserId}`)).toEqual([
+        'e-z:user-c',
+      ]);
+    });
+
     it('corrida de membership (unico parcial): 409 orientando recarregar', async () => {
       const { db, service } = build();
       const { token } = pendingInvite(db, 'user-a', 'dani@exemplo.com');
@@ -656,6 +682,33 @@ describe('GroupService (contrato 11, 11a)', () => {
         seedGoalShares(db);
         await service.removeMember('user-a', db.state.memberships[0].id);
         expect(remaining(db)).toEqual(['g-a:user-c']);
+      });
+    });
+
+    describe('reservas compartilhadas (item 13, fatia 3): a saida apaga as linhas de quem saiu', () => {
+      const seedEnvelopeShares = (db: any) => {
+        db.state.memberships.push(activeMember(db, 'user-a', 'user-b'));
+        db.state.envelopeShares.push(
+          { envelopeId: 'e-b', memberUserId: 'user-a', envelope: { userId: 'user-b' } },
+          { envelopeId: 'e-a', memberUserId: 'user-b', envelope: { userId: 'user-a' } },
+          { envelopeId: 'e-a', memberUserId: 'user-c', envelope: { userId: 'user-a' } },
+        );
+      };
+      const remainingEnvelopes = (db: any) =>
+        db.state.envelopeShares.map((s: any) => `${s.envelopeId}:${s.memberUserId}`);
+
+      it('leave: apaga o que quem saiu criou ou recebeu; a reserva e os outros destinatarios ficam', async () => {
+        const { db, service } = build();
+        seedEnvelopeShares(db);
+        await service.leave('user-b');
+        expect(remainingEnvelopes(db)).toEqual(['e-a:user-c']);
+      });
+
+      it('removeMember: mesma regra para o membro removido', async () => {
+        const { db, service } = build();
+        seedEnvelopeShares(db);
+        await service.removeMember('user-a', db.state.memberships[0].id);
+        expect(remainingEnvelopes(db)).toEqual(['e-a:user-c']);
       });
     });
 

@@ -13,6 +13,11 @@ export async function lockUserRow(tx: Prisma.TransactionClient, userId: string):
   await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${userId} FOR NO KEY UPDATE`;
 }
 
+/** Trava a linha da reserva por id: serializa depositos, saques e escritas de quem tem acesso a ela. */
+export async function lockEnvelopeRow(tx: Prisma.TransactionClient, envelopeId: string): Promise<void> {
+  await tx.$queryRaw`SELECT "id" FROM "Envelope" WHERE "id" = ${envelopeId} FOR NO KEY UPDATE`;
+}
+
 /** Trava a linha da meta por id: serializa aportes e escritas de quem tem acesso a ela (dono ou membro). */
 export async function lockGoalRow(tx: Prisma.TransactionClient, goalId: string): Promise<void> {
   await tx.$queryRaw`SELECT "id" FROM "Goal" WHERE "id" = ${goalId} FOR NO KEY UPDATE`;

@@ -2126,6 +2126,15 @@ describe('ConversationService', () => {
         expect(goals.list).toHaveBeenCalledWith('A');
       });
 
+      it('reservas compartilhadas comigo (access SHARED) ficam fora do bot, inclusive na contagem de pausadas', async () => {
+        envelopes.list = jest.fn(async () => [
+          envelope({ access: 'SHARED', name: 'Viagem da casa' }),
+          envelope({ access: 'SHARED', name: 'Pausada da casa', isActive: false }),
+        ]);
+        const reply = await service.handleMessage(msg('A', 'reservas'));
+        expect(text(reply)).toBe('Você ainda não tem reservas.');
+      });
+
       it('reservas de A nunca aparecem para B', async () => {
         envelopes.list = jest.fn(async (userId: string) => (userId === 'A' ? [envelope()] : []));
         const reply = await service.handleMessage(msg('B', 'reservas'));
