@@ -1,11 +1,5 @@
 export type PlanId = 'FREE' | 'INDIVIDUAL' | 'SHARED' | 'FAMILY';
 
-/** Planos de grupo: o pagador divide o plano com outras pessoas (item 13). */
-export const GROUP_PLANS = ['SHARED', 'FAMILY'] as const;
-
-export function isGroupPlan(id: PlanId): id is (typeof GROUP_PLANS)[number] {
-  return GROUP_PLANS.some((groupPlan) => groupPlan === id);
-}
 export type LimitedResource =
   | 'goals'
   | 'envelopes'
@@ -23,6 +17,13 @@ export interface PlanDefinition {
   limits: Record<LimitedResource, number | null>;
   selahQuestionsPerMonth: number | null;
   prices: { MONTHLY: number; YEARLY: number } | null;
+}
+
+/** Planos de grupo: o pagador divide o plano com outras pessoas (item 13). */
+export const GROUP_PLANS = ['SHARED', 'FAMILY'] as const;
+
+export function isGroupPlan(id: PlanId): id is (typeof GROUP_PLANS)[number] {
+  return GROUP_PLANS.some((groupPlan) => groupPlan === id);
 }
 
 export const PLAN_RANK: Record<PlanId, number> = {

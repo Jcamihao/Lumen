@@ -36,6 +36,15 @@ function build(enforced: boolean) {
   return { prisma, config, service };
 }
 
+/** Igualdade ou `{ in: [...] }` em cada campo do where, como o Prisma. */
+function matchesWhere(row: Record<string, unknown>, where: Record<string, any>): boolean {
+  return Object.entries(where).every(([key, cond]) =>
+    cond !== null && typeof cond === 'object' && 'in' in cond
+      ? (cond.in as unknown[]).includes(row[key])
+      : row[key] === cond,
+  );
+}
+
 function paidSub(overrides: Record<string, unknown> = {}) {
   return {
     plan: 'INDIVIDUAL',
@@ -149,33 +158,56 @@ describe('EntitlementsService', () => {
         leftAt: null,
         ...overrides,
       });
-      const sharedOf = (overrides: Record<string, unknown> = {}) =>
-        paidSub({ plan: 'SHARED', ...overrides });
+      const ownerRow = (plan: string, overrides: Record<string, unknown> = {}) =>
+        paidSub({ ownerUserId: 'owner-1', plan, ...overrides });
+      const ownRow = (plan: string, overrides: Record<string, unknown> = {}) =>
+        paidSub({ ownerUserId: 'u1', plan, ...overrides });
+      const expiredOwnerRow = (plan: string) =>
+        ownerRow(plan, { currentPeriodEnd: new Date(NOW.getTime() - 8 * DAY) });
+      const subsTable = (prisma: any, rows: Array<Record<string, unknown>>) =>
+        prisma.subscription.findMany.mockImplementation(({ where }: any) =>
+          Promise.resolve(rows.filter((row) => matchesWhere(row, where))),
+        );
 
       it('membro de pagador com FAMILY ativo resolve FAMILY (item 13)', async () => {
         const { prisma, service } = build(true);
         prisma.groupMembership.findFirst.mockResolvedValue(membership());
-        prisma.subscription.findMany.mockImplementation(({ where }: any) =>
-          Promise.resolve(where.plan?.in !== undefined ? [paidSub({ plan: 'FAMILY' })] : []),
-        );
+        subsTable(prisma, [ownerRow('FAMILY')]);
         await expect(service.resolvePlan('u1')).resolves.toBe('FAMILY');
       });
 
       it('membro de pagador com SHARED ativo resolve SHARED', async () => {
         const { prisma, service } = build(true);
         prisma.groupMembership.findFirst.mockResolvedValue(membership());
-        prisma.subscription.findMany.mockImplementation(({ where }: any) =>
-          Promise.resolve(where.plan?.in !== undefined ? [sharedOf()] : []),
-        );
+        subsTable(prisma, [ownerRow('SHARED')]);
         await expect(service.resolvePlan('u1')).resolves.toBe('SHARED');
       });
 
-      it('busca do pagador so traz linhas de grupo (SHARED ou FAMILY); INDIVIDUAL dele nao empresta plano', async () => {
+      it('pagador com SHARED e FAMILY ativos: membro resolve FAMILY (maior)', async () => {
         const { prisma, service } = build(true);
         prisma.groupMembership.findFirst.mockResolvedValue(membership());
-        prisma.subscription.findMany.mockImplementation(({ where }: any) =>
-          Promise.resolve(where.plan?.in !== undefined ? [sharedOf()] : []),
-        );
+        subsTable(prisma, [ownerRow('SHARED'), ownerRow('FAMILY')]);
+        await expect(service.resolvePlan('u1')).resolves.toBe('FAMILY');
+      });
+
+      it('SHARED ativo + FAMILY vencido: membro resolve SHARED', async () => {
+        const { prisma, service } = build(true);
+        prisma.groupMembership.findFirst.mockResolvedValue(membership());
+        subsTable(prisma, [ownerRow('SHARED'), expiredOwnerRow('FAMILY')]);
+        await expect(service.resolvePlan('u1')).resolves.toBe('SHARED');
+      });
+
+      it('pagador so com INDIVIDUAL: membro resolve FREE (INDIVIDUAL nao empresta plano)', async () => {
+        const { prisma, service } = build(true);
+        prisma.groupMembership.findFirst.mockResolvedValue(membership());
+        subsTable(prisma, [ownerRow('INDIVIDUAL')]);
+        await expect(service.resolvePlan('u1')).resolves.toBe('FREE');
+      });
+
+      it('busca do pagador so traz linhas de grupo (SHARED ou FAMILY)', async () => {
+        const { prisma, service } = build(true);
+        prisma.groupMembership.findFirst.mockResolvedValue(membership());
+        subsTable(prisma, [ownerRow('INDIVIDUAL')]);
         await service.resolvePlan('u1');
         expect(prisma.subscription.findMany).toHaveBeenLastCalledWith({
           where: { ownerUserId: 'owner-1', plan: { in: ['SHARED', 'FAMILY'] } },
@@ -185,36 +217,27 @@ describe('EntitlementsService', () => {
       it('SHARED do pagador vencido: membro resolve FREE (todo o grupo cai junto, D11)', async () => {
         const { prisma, service } = build(true);
         prisma.groupMembership.findFirst.mockResolvedValue(membership());
-        prisma.subscription.findMany.mockImplementation(({ where }: any) =>
-          Promise.resolve(
-            where.plan === 'SHARED'
-              ? [sharedOf({ currentPeriodEnd: new Date(NOW.getTime() - 8 * DAY) })]
-              : [],
-          ),
-        );
+        subsTable(prisma, [expiredOwnerRow('SHARED')]);
         await expect(service.resolvePlan('u1')).resolves.toBe('FREE');
       });
 
       it('dois caminhos ativos: proprio INDIVIDUAL + SHARED do grupo, vence o maior (PLAN_RANK)', async () => {
         const { prisma, service } = build(true);
         prisma.groupMembership.findFirst.mockResolvedValue(membership());
-        prisma.subscription.findMany.mockImplementation(({ where }: any) =>
-          Promise.resolve(where.plan?.in !== undefined ? [sharedOf()] : [paidSub()]),
-        );
+        subsTable(prisma, [ownRow('INDIVIDUAL'), ownerRow('SHARED')]);
         await expect(service.resolvePlan('u1')).resolves.toBe('SHARED');
       });
 
       it('membro com SHARED do grupo usa o limite de 10 cartoes', async () => {
         const { prisma, service } = build(true);
         prisma.groupMembership.findFirst.mockResolvedValue(membership());
-        prisma.subscription.findMany.mockImplementation(({ where }: any) =>
-          Promise.resolve(where.plan?.in !== undefined ? [sharedOf()] : []),
-        );
+        subsTable(prisma, [ownerRow('SHARED')]);
         prisma.creditCard.count.mockResolvedValue(10);
         const err = await limitError(service.assertCanCreate('u1', 'creditCards'));
         expect(err.getResponse()).toMatchObject({ limit: 10, used: 10, plan: 'SHARED' });
       });
     });
+
 
     describe('cartoes por plano (D7)', () => {
       it('FREE com 1 cartao rejeita o segundo', async () => {

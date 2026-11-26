@@ -28,7 +28,7 @@ export class AccessScopeService {
     private readonly entitlements: EntitlementsService,
   ) {}
 
-  /** Quem le: grupo e membros cujos itens podem aparecer. Sem plano SHARED ativo, nada. */
+  /** Quem le: grupo e membros cujos itens podem aparecer. Sem plano de grupo ativo, nada. */
   async resolve(userId: string, db: Db = this.prisma): Promise<AccessView> {
     const plan = await this.entitlements.resolvePlan(userId);
     if (!isGroupPlan(plan)) return NO_ACCESS_VIEW;

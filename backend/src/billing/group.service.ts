@@ -133,7 +133,7 @@ export class GroupService {
 
   /**
    * Trava das acoes de pagador (D12): membro chamado aqui ouve 403; quem nao e
-   * pagador com SHARED ativo (pelo subscriptionGrantsAccess, D11) tambem ouve 403.
+   * pagador com plano de grupo ativo (pelo subscriptionGrantsAccess, D11) tambem ouve 403.
    */
   private async assertPayer(userId: string, now: Date): Promise<void> {
     const memberOf = await this.prisma.groupMembership.findFirst({

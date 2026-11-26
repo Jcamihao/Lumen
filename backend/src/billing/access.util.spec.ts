@@ -1,3 +1,4 @@
+import * as catalog from './plans.catalog';
 import {
   groupSeatsOf,
   GRACE_DAYS,
@@ -89,6 +90,13 @@ describe('pickEffectivePlan', () => {
     expect(pickEffectivePlan([...subs].reverse(), now)).toBe('SHARED');
   });
 
+  it('SHARED e FAMILY ativos: vence FAMILY, em qualquer ordem', () => {
+    const shared = sub('ACTIVE', at(DAY), 'SHARED');
+    const family = sub('ACTIVE', at(DAY), 'FAMILY');
+    expect(pickEffectivePlan([shared, family], now)).toBe('FAMILY');
+    expect(pickEffectivePlan([family, shared], now)).toBe('FAMILY');
+  });
+
   it('assinatura sem acesso e ignorada', () => {
     expect(pickEffectivePlan([sub('EXPIRED', at(DAY))], now)).toBe('FREE');
     expect(
@@ -165,22 +173,46 @@ describe('currentMonthWindow', () => {
 });
 
 describe('groupSeatsOf (item 13: vagas pelo catalogo, so grupos ativos)', () => {
+  const catalogoReal = catalog.getPlan;
+  const VAGAS_DO_TESTE: Partial<Record<catalog.PlanId, number>> = { SHARED: 2, FAMILY: 4 };
+  beforeEach(() => {
+    jest.spyOn(catalog, 'getPlan').mockImplementation((id, env) => ({
+      ...catalogoReal(id, env),
+      seats: VAGAS_DO_TESTE[id] ?? catalogoReal(id, env).seats,
+    }));
+  });
+  afterEach(() => jest.restoreAllMocks());
+
   it('sem assinatura de grupo ativa: 0 vagas', () => {
     expect(groupSeatsOf([sub('ACTIVE', at(DAY))], now)).toBe(0);
     expect(groupSeatsOf([], now)).toBe(0);
   });
 
-  it('SHARED ativo: 4 vagas do catalogo', () => {
-    expect(groupSeatsOf([sub('ACTIVE', at(DAY), 'SHARED')], now)).toBe(4);
+  it('SHARED ativo: 2 vagas do catalogo de teste', () => {
+    expect(groupSeatsOf([sub('ACTIVE', at(DAY), 'SHARED')], now)).toBe(2);
   });
 
-  it('FAMILY ativo: 4 vagas do catalogo', () => {
+  it('FAMILY ativo: 4 vagas', () => {
     expect(groupSeatsOf([sub('ACTIVE', at(DAY), 'FAMILY')], now)).toBe(4);
   });
 
-  it('ignora grupo vencido e usa o maior seats entre os ativos', () => {
-    const vencido = sub('EXPIRED', null, 'FAMILY');
-    expect(groupSeatsOf([vencido], now)).toBe(0);
-    expect(groupSeatsOf([vencido, sub('ACTIVE', at(DAY), 'SHARED')], now)).toBe(4);
+  it('SHARED e FAMILY ativos: max (4) em qualquer ordem da lista', () => {
+    const shared = sub('ACTIVE', at(DAY), 'SHARED');
+    const family = sub('ACTIVE', at(DAY), 'FAMILY');
+    expect(groupSeatsOf([shared, family], now)).toBe(4);
+    expect(groupSeatsOf([family, shared], now)).toBe(4);
+  });
+
+  it('SHARED ativo + FAMILY vencido: 2', () => {
+    expect(groupSeatsOf([sub('ACTIVE', at(DAY), 'SHARED'), sub('ACTIVE', at(-8 * DAY), 'FAMILY')], now)).toBe(2);
+  });
+
+  it('SHARED vencido + FAMILY ativo: 4', () => {
+    expect(groupSeatsOf([sub('ACTIVE', at(-8 * DAY), 'SHARED'), sub('ACTIVE', at(DAY), 'FAMILY')], now)).toBe(4);
+  });
+
+  it('grupo sem acesso (EXPIRED) nao conta', () => {
+    expect(groupSeatsOf([sub('EXPIRED', null, 'FAMILY')], now)).toBe(0);
   });
 });
+
