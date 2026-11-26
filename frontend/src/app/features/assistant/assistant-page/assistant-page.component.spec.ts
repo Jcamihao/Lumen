@@ -1796,6 +1796,25 @@ describe("AssistantPageComponent — assistente manual", () => {
       expect(text()).toContain("Falta informar: meta ou reserva.");
       expect(buttonWithText("Confirmar")).toBeUndefined();
     });
+
+    it("rascunho de tarefa pedindo a escolha mostra 'Falta informar: tarefa.' (12.2)", () => {
+      conversation.getSession.and.returnValue(
+        of<ConversationSessionView>({
+          state: "COLLECTING_FIELDS",
+          draft: targetDraft({
+            kind: "TASK_CHANGE",
+            title: "Concluir tarefa",
+            changeAction: "COMPLETE",
+            pendingField: "taskChoice",
+            rows: [{ label: "Tarefa", value: "a escolher" }],
+          }),
+        }),
+      );
+      create();
+
+      expect(text()).toContain("Falta informar: tarefa.");
+      expect(buttonWithText("Confirmar")).toBeUndefined();
+    });
   });
   describe("cartão de apagar contas fixas e parcelados (8c-2)", () => {
     const targetDraft = (overrides: Partial<DraftView> = {}): DraftView => ({
