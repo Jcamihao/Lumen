@@ -150,7 +150,7 @@ function buildService(rows?: Row[], writesEnabled = true) {
   };
 
   const config = { get: jest.fn((key: string) => (key === 'whatsapp.writesEnabled' ? writesEnabled : key === 'telegram.writesEnabled' ? false : 'off')) };
-  const deps = [prisma, {}, {}, {}, {}, {}, {}, {}, {}, config, {}, {}, tasksService];
+  const deps = [prisma, {}, {}, {}, {}, {}, {}, {}, {}, config, {}, {}, {}, tasksService];
   const service = new ConversationService(...(deps as unknown as Deps));
   let counter = 0;
   const send = (text: string, userId = 'A', channel: 'APP' | 'WHATSAPP' = 'APP') => {
