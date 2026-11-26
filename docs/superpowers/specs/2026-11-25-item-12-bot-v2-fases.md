@@ -9,9 +9,9 @@ Criado em 2026-11-25. Contrato: docs/superpowers/specs/2026-11-25-conversa-contr
 | 12.1b | (parte da 12.1) adaptador Telegram dos botoes | 12.1a | FEITA (v1.23.0) |
 | 12.0b | Escrita natural (passado, informal, "caixinha") + confirmacao com tom; contrato: 2026-11-25-conversa-contrato-item-12-0b.md | 12.1 mergeada | FEITA (v1.24.0, 565d6be) |
 | 12.1c | Menu guiado: listas e perguntas em vez de "diga: ..." (lancamentos, categorias, metas, cartoes); saudacao e titulos com guia; contrato: 2026-11-26-bot-menu-guiado-contrato.md | 12.1 | FEITA (v1.26.0, a3e6a41) |
-| 12.2 | Tarefas no bot: criar, listar, concluir, editar, apagar | 12.1 | a fazer |
+| 12.2 | Tarefas no bot: criar, listar, concluir, editar, apagar | 12.1 | FEITA (v1.27.0, 6e0673f) |
 | 12.3 | Avisos (lembretes e alertas) e Conta (plano so consulta, feedback) | 12.1 | a fazer |
-| 12.4 | Lacunas: Inicio (insights, previsao), Financas (categorias, lancamentos recentes), Cartao (padrao, arquivar), Metas (retirar, historico de aportes) | 12.1 | a fazer |
+| 12.4 | Lacunas: Inicio (insights, previsao), Financas (categorias, lancamentos recentes), Cartao (padrao, arquivar), Metas (retirar, historico de aportes) | 12.1 | a fazer (parte Financas ja veio na 12.1c: submenu de categorias e lista dos ultimos 15 no editar/apagar) |
 | 12.5 | Preferencias por usuario: contador usuario+intencao (sem texto) ordena os botoes | 12.1 | a fazer |
 | 12.6 | Curadoria manual: consentimento, texto mascarado, retencao, exclusao LGPD, tela admin | decisoes da fase 4 (texto, consentimento, 180 dias) | bloqueada pelo dono |
 | 12.7 | Selah: provedor de embeddings, SQLite (catalogo + exemplos aprovados), POST /classify, /examples, /embeddings; atualizar handoff do Selah (excecao ao "stateless") | 12.6 (exemplos), contrato Selah | a fazer (repo SelahIA) |
