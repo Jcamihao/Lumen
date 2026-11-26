@@ -529,6 +529,17 @@ export class LifeApiService {
     return this.http.delete<{ success: boolean }>(`${environment.apiBaseUrl}/envelopes/${id}`);
   }
 
+  listEnvelopeShareCandidates() {
+    return this.http.get<GoalSharePerson[]>(`${environment.apiBaseUrl}/envelopes/share-candidates`);
+  }
+
+  setEnvelopeSharing(id: string, memberUserIds: string[]) {
+    return this.http.put<{ sharedWith: GoalSharePerson[] }>(
+      `${environment.apiBaseUrl}/envelopes/${id}/sharing`,
+      { memberUserIds },
+    );
+  }
+
   getCurrentCreditCycle() {
     return this.http.get<CreditCycle>(`${environment.apiBaseUrl}/credit-cycle/current`);
   }

@@ -3,7 +3,7 @@ import { readErrorMessage } from './http-error.utils';
 
 export const GOAL_SHARE_MAX_MEMBERS = 3;
 
-const UNKNOWN_NAME = 'Alguém';
+export const UNKNOWN_NAME = 'Alguém';
 
 export type ContributionTotal = {
   label: string;
@@ -71,21 +71,21 @@ export function readGoalSharingErrorMessage(error: unknown, fallback: string): s
   return readFamilyOnlyMessage(error) ?? readErrorMessage(error, fallback);
 }
 
-function personName(person: GoalSharePerson): string {
+export function personName(person: GoalSharePerson): string {
   return cleanName(person.firstName) ?? UNKNOWN_NAME;
 }
 
-function cleanName(name: string | null | undefined): string | null {
+export function cleanName(name: string | null | undefined): string | null {
   const trimmed = name?.trim();
   return trimmed ? trimmed : null;
 }
 
-function joinNames(names: string[]): string {
+export function joinNames(names: string[]): string {
   if (names.length === 1) return names[0];
   return `${names.slice(0, -1).join(', ')} e ${names[names.length - 1]}`;
 }
 
-function roundCents(value: number): number {
+export function roundCents(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
