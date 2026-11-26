@@ -7,7 +7,7 @@ Criar, listar (com filtros), concluir, editar e apagar. O alvo é o `Task` da te
 
 ## D2 — Vocabulário (gentimento, sem acento na hora de casar)
 - Listar: "minhas tarefas", "tarefas", "tarefas de hoje", "o que tenho pra hoje", "tarefas atrasadas", "tarefas concluídas"/"tarefas feitas".
-- Criar: "criar tarefa <título>", "nova tarefa <título>" — com data no fim quando o parser de datas já aceita (hoje, amanhã, sexta, dia N, dd/mm(/aaaa)): "criar tarefa pagar o boleto para amanhã".
+- Criar: "criar tarefa <título>", "nova tarefa <título>" — com data quando o parser de datas do motor já aceita (hoje, ontem, anteontem, dd/mm, dd/mm/aaaa — mesma regra do 3b1; "amanhã"/"sexta" só entram quando o parser global entrar): "criar tarefa pagar o boleto hoje".
 - Concluir: verbo `concluir/conclui/concluí/terminei/completei/fiz` + "tarefa(s)" opcional + título: "concluir tarefa pagar o boleto", "terminei pagar o boleto". Sem "tarefa" na frase, só casa com título EXATO (normalizado) de uma tarefa pendente — sem a palavra, nada de fuzzy (segurança primeiro).
 - Editar: "editar tarefa <título>" (a mudança vem depois, como no 8b).
 - Apagar: "apagar tarefa <título>", "remover tarefa <título>".
@@ -16,12 +16,12 @@ Criar, listar (com filtros), concluir, editar e apagar. O alvo é o `Task` da te
 Título é obrigatório (mín. 2, máx. 200 = DTO da tela); sem data = cria sem data (o bot NÃO persegue pergunta por data — tarefa sem data é estado normal, diferente de meta sem alvo). Um rascunho por vez como sempre. Previsão neutra (tarefas nunca têm tom alegre — D8). Grava pelo MESMO `TasksService.create` da tela (com o spawn de recorrência da tela preservado). Gate de plano: nenhum (tarefas são ilimitadas em todos os planos no catálogo atual).
 
 ## D4 — Listagem (leitura)
-Pendentes + em andamento por padrão ("minhas tarefas"): atrasadas primeiro, depois por data (sem data por último), até 10 com "+N outras". "tarefas de hoje" = vencem hoje; "tarefas atrasadas" = vencidas e não concluídas; "concluídas" = DONE/CANCELLED por `completedAt` recente. Linha: `1. Pagar o boleto — amanhã` / `— sem data` / `— atrasada (12/11)`.
+Pendentes + em andamento por padrão ("minhas tarefas"): atrasadas primeiro, depois por data (sem data por último), até 10 com "+N outras". "tarefas de hoje" = vencem hoje; "tarefas atrasadas" = vencidas e não concluídas; "concluídas" = DONE/CANCELLED por `completedAt` recente. Linha: `1) Pagar o boleto · hoje` / `· sem data` / `· atrasada (12/11)`.
 
 ## D5 — Concluir/editar/apagar (rascunho `TASK_CHANGE` na máquina do 8b)
 - Candidatos por título (normalizado, substring) entre tarefas **não apagadas**; concluir só PENDING/IN_PROGRESS; mais de um = lista numerada (até 5, padrão 8a/8b); nenhum = "Não achei tarefa com isso."
 - Concluir: previsão "Vou concluir \"Pagar o boleto\"." + aviso se for recorrente ("ela se repete: ao concluir, a próxima é criada"); grava pelo `TasksService.update` (status DONE + `completedAt` + spawn do mesmo caminho da tela). Conflito de `updatedAt` como no 8b.
-- Editar: campos = título (`título <novo>`/`nome <novo>`), data (`data amanhã`, `para sexta`, `dia 10`) e `sem data`. Nada de prioridade/categoria por conversa no v1. Prévia "antes → depois" por campo (padrão 8a §5.3).
+- Editar: campos = título (`título <novo>`/`nome <novo>`), data (`data hoje`, `data 12/12`) e `sem data`. Nada de prioridade/categoria por conversa no v1. Prévia "antes → depois" por campo (padrão 8a §5.3).
 - Apagar: semântica da tela (subtarefas somem junto — a previsão avisa: "As subtarefas vão junto."); exige a palavra `apagar`/flag `delete: true` literal no REST (mesma regra do 8a/8d contra strings) e confere `updatedAt`.
 
 ## D6 — Menu e ensino
