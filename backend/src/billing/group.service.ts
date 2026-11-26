@@ -384,5 +384,9 @@ export class GroupService {
     await tx.goalShare.deleteMany({
       where: { OR: [{ memberUserId }, { goal: { userId: memberUserId } }] },
     });
+    // Reservas (item 13, fatia 3): mesma regra das metas: quem saiu deixa de receber e as que criou perdem os destinatarios.
+    await tx.envelopeShare.deleteMany({
+      where: { OR: [{ memberUserId }, { envelope: { userId: memberUserId } }] },
+    });
   }
 }

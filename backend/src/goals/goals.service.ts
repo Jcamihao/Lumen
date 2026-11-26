@@ -171,14 +171,8 @@ export class GoalsService {
     const { memberUserIds, touchedIds } = await this.prisma.$transaction(async (tx) => {
       await lockGoalRow(tx, id);
       await this.findOwnedGoal(userId, id, tx);
-      // Locks dos destinatarios em ordem de id (mesma ordem em qualquer transacao que os trave).
-      for (const memberId of [...dto.memberUserIds].sort()) {
-        await lockUserRow(tx, memberId);
-      }
-      // Reconfere o grupo do criador so depois dos locks: a saida de um membro pode ter acontecido antes.
-      const family = await this.accessScope.resolveFamily(userId, tx);
-      this.assertCreatorIsFamily(family.groupOwnerId);
-      this.assertSharesAreGroupMembers(family.memberIds, userId, dto.memberUserIds);
+      await this.lockSharingUsers(tx, userId, dto.memberUserIds);
+      await this.assertSharesAllowed(tx, userId, dto.memberUserIds);
 
       const previousIds = await this.recipientIdsOf(tx, id);
       await this.replaceShares(tx, id, dto.memberUserIds);
@@ -389,6 +383,21 @@ export class GoalsService {
       code: FAMILY_ONLY_CODE,
       message: FAMILY_ONLY_MESSAGE,
     });
+  }
+
+  /** Trava criador e destinatarios em ordem de id, sem repetir (mesma ordem em qualquer transacao que os trave). */
+  private async lockSharingUsers(tx: TxClient, creatorId: string, memberUserIds: string[]): Promise<void> {
+    for (const memberId of [...new Set([creatorId, ...memberUserIds])].sort()) {
+      await lockUserRow(tx, memberId);
+    }
+  }
+
+  /** Reconfere o grupo depois dos locks (a saida de um membro pode ter acontecido antes). Lista vazia nao exige FAMILY. */
+  private async assertSharesAllowed(tx: TxClient, userId: string, memberUserIds: string[]): Promise<void> {
+    if (memberUserIds.length === 0) return;
+    const family = await this.accessScope.resolveFamily(userId, tx);
+    this.assertCreatorIsFamily(family.groupOwnerId);
+    this.assertSharesAreGroupMembers(family.memberIds, userId, memberUserIds);
   }
 
   private assertSharesAreGroupMembers(memberIds: string[], userId: string, shareIds: string[]): void {

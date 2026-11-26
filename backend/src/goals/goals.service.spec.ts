@@ -738,6 +738,32 @@ describe('GoalsService', () => {
         await failureOf(service.setSharing('user-1', 'goal-1', Object.assign(new UpdateGoalSharingDto(), { memberUserIds: ['user-1'] }))),
       ).toBeInstanceOf(BadRequestException);
     });
+
+    it('sem plano FAMILY, lista vazia descompartilha sem 403 (so apaga as linhas da propria meta)', async () => {
+      const { service, tx } = build(stored(), { family: NO_FAMILY });
+
+      const result = await service.setSharing('user-1', 'goal-1', dto([]));
+
+      expect(tx.goalShare.deleteMany).toHaveBeenCalledWith({
+        where: { goalId: 'goal-1', memberUserId: { notIn: [] } },
+      });
+      expect(tx.goalShare.createMany).not.toHaveBeenCalled();
+      expect(result).toEqual({ sharedWith: [] });
+    });
+
+    it('lista vazia de quem nao e dono: 404 e nada apagado', async () => {
+      const { service, tx } = build(stored(), { family: NO_FAMILY });
+
+      expect(await failureOf(service.setSharing('user-9', 'goal-1', dto([])))).toBeInstanceOf(NotFoundException);
+      expect(tx.goalShare.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('criador nunca trava duas vezes: lista com o proprio id da 400 depois de um lock so', async () => {
+      const { service, tx } = build();
+
+      expect(await failureOf(service.setSharing('user-1', 'goal-1', dto(['user-1'])))).toBeInstanceOf(BadRequestException);
+      expect(tx.$queryRaw.mock.calls.map((call) => call[1])).toEqual(['goal-1', 'user-1']);
+    });
   });
 
   describe('withdraw', () => {
@@ -953,14 +979,14 @@ describe('GoalsService', () => {
       expect(tx.goal.update).not.toHaveBeenCalled();
     });
 
-    it('setSharing: trava destinatarios em ordem de id, depois da meta, e so depois reconfere o grupo', async () => {
+    it('setSharing: trava a meta, depois criador e destinatarios em ordem de id, e so depois reconfere o grupo', async () => {
       const { service, tx, accessScope } = build();
 
       await service.setSharing('user-1', 'goal-1', dto(['user-3', 'user-2']));
 
-      expect(tx.$queryRaw.mock.calls.map((call) => call[1])).toEqual(['goal-1', 'user-2', 'user-3']);
+      expect(tx.$queryRaw.mock.calls.map((call) => call[1])).toEqual(['goal-1', 'user-1', 'user-2', 'user-3']);
       expect(accessScope.resolveFamily.mock.invocationCallOrder[0]).toBeGreaterThan(
-        tx.$queryRaw.mock.invocationCallOrder[2],
+        tx.$queryRaw.mock.invocationCallOrder[3],
       );
     });
 
