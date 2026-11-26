@@ -34,10 +34,10 @@ export const JID: Record<Who, string> = {
 };
 
 /** Dados que só a conta dona pode ver. Os testes procuram o "veneno" das outras contas em toda resposta. */
-export const SECRETS: Record<Who, { balance: string; goal: string; category: string; recurring: string }> = {
-  A: { balance: '1.234,56', goal: 'Viagem Zeta', category: 'Mercado Zeta', recurring: 'Internet Zeta' },
-  B: { balance: '7.777,77', goal: 'Moto Beta', category: 'Padaria Beta', recurring: 'Aluguel Beta' },
-  C: { balance: '4.242,42', goal: 'Casa Gama', category: 'Farmacia Gama', recurring: 'Escola Gama' },
+export const SECRETS: Record<Who, { balance: string; goal: string; category: string; recurring: string; task: string }> = {
+  A: { balance: '1.234,56', goal: 'Viagem Zeta', category: 'Mercado Zeta', recurring: 'Internet Zeta', task: 'Lavar o carro Zeta' },
+  B: { balance: '7.777,77', goal: 'Moto Beta', category: 'Padaria Beta', recurring: 'Aluguel Beta', task: 'Pagar luz Beta' },
+  C: { balance: '4.242,42', goal: 'Casa Gama', category: 'Farmacia Gama', recurring: 'Escola Gama', task: 'Regar as plantas Gama' },
 };
 
 function opMatches(actual: unknown, op: string, value: unknown): boolean {
@@ -108,6 +108,8 @@ export class World {
   envelopes: Row[] = [];
   recurring: Row[] = [];
   installments: Row[] = [];
+  /** Tarefas por dono (12.2): só o que o motor lê nas buscas, listas e prévias. */
+  tasks: Row[] = [];
   ceilings: Record<string, number> = {};
   timezones: Record<string, string> = {};
   /** Chamadas aos servicos de dominio: { method, userId }. */
@@ -183,6 +185,11 @@ export class World {
     financeCategory: {
       findMany: jest.fn(async ({ where }: { where: Row }) => clone(this.categories.filter((row) => matches(row, where)))),
       findFirst: jest.fn(async ({ where }: { where: Row }) => clone(this.categories.find((row) => matches(row, where)) ?? null)),
+    },
+    task: {
+      // 12.2: busca, lista e prévia do motor; `select` é ignorado (devolve a linha toda, com os campos lidos).
+      findMany: jest.fn(async ({ where }: { where: Row }) => clone(this.tasks.filter((row) => matches(row, where)))),
+      findFirst: jest.fn(async ({ where }: { where: Row }) => clone(this.tasks.find((row) => matches(row, where)) ?? null)),
     },
     transaction: {
       // Busca e leitura de editar/apagar (8a): respeita o where; campos novos com default de lançamento manual.
@@ -435,6 +442,44 @@ export class World {
         this.track(`entitlements.assertCanCreate:${resource}`, userId);
       }),
     },
+    /** Domínio de tarefas (12.2): lê e grava só linhas do userId recebido, como o TasksService real. */
+    tasks: {
+      create: jest.fn(async (userId: string, dto: Row) => {
+        this.track('tasks.create', userId, true);
+        const row = {
+          id: randomUUID(),
+          userId,
+          title: dto.title,
+          status: dto.status ?? 'PENDING',
+          dueDate: dto.dueDate ? new Date(dto.dueDate) : null,
+          isRecurring: dto.isRecurring ?? false,
+          completedAt: null,
+          updatedAt: new Date(T0.getTime() + this.tasks.length),
+        };
+        this.tasks.push(row);
+        return clone(row);
+      }),
+      update: jest.fn(async (userId: string, id: string, dto: Row) => {
+        this.track('tasks.update', userId, true);
+        const row = this.tasks.find((task) => task.id === id && task.userId === userId);
+        if (!row) throw new NotFoundException('Tarefa nao encontrada.');
+        if (dto.title !== undefined) row.title = dto.title;
+        if (dto.status !== undefined) {
+          row.status = dto.status;
+          row.completedAt = dto.status === 'DONE' ? new Date() : null;
+        }
+        if (dto.dueDate !== undefined) row.dueDate = dto.dueDate === null ? null : new Date(dto.dueDate);
+        row.updatedAt = new Date(T0.getTime() + this.tasks.length + 1);
+        return clone(row);
+      }),
+      remove: jest.fn(async (userId: string, id: string) => {
+        this.track('tasks.remove', userId, true);
+        const index = this.tasks.findIndex((task) => task.id === id && task.userId === userId);
+        if (index === -1) throw new NotFoundException('Tarefa nao encontrada.');
+        this.tasks.splice(index, 1);
+        return { success: true };
+      }),
+    },
   };
 
   /** Escritas feitas pelo dominio, de qualquer conta. */
@@ -450,6 +495,7 @@ export class World {
       envelopes: this.envelopes.filter((row) => row.userId === userId).map((row) => row.id),
       recurring: this.recurring.filter((row) => row.userId === userId).map((row) => row.id),
       installments: this.installments.filter((row) => row.userId === userId).map((row) => row.id),
+      tasks: this.tasks.filter((row) => row.userId === userId).map((row) => ({ id: row.id, title: row.title, status: row.status })),
       ceiling: this.ceilings[userId] ?? null,
     };
   }
@@ -538,6 +584,16 @@ export function seedWorld(): World {
       isActive: true,
       nextDueDate: new Date('2026-11-20T00:00:00.000Z'),
     });
+    world.tasks.push({
+      id: `task-${who}`,
+      userId,
+      title: secret.task,
+      status: 'PENDING',
+      dueDate: new Date('2026-11-20T00:00:00.000Z'),
+      isRecurring: false,
+      completedAt: null,
+      updatedAt: new Date('2026-11-14T10:00:00.000Z'),
+    });
   }
   world.cards.push(
     { id: 'cr-A-nubank', userId: USER_ID.A, name: 'Nubank', isDefault: true, archivedAt: null, closingDay: 5, dueDay: 12 },
@@ -576,6 +632,7 @@ export function buildEngine(world: World, writesEnabled = true, telegramWritesEn
     config as unknown as Deps[9],
     { tryFallbackAnswer: jest.fn(async () => ({ status: 'unavailable' })) } as unknown as Deps[10],
     s.creditCards as unknown as Deps[11],
+    s.tasks as unknown as Deps[12],
   );
   return { service, settings };
 }
@@ -671,7 +728,7 @@ export function forbiddenFor(who: Who): string[] {
   const out: string[] = [];
   for (const other of WHO.filter((candidate) => candidate !== who)) {
     const s = SECRETS[other];
-    out.push(s.balance, s.goal, s.category, s.recurring, USER_ID[other], `-${other}-`, `goal-${other}`, `cat-${other}`, `tx-${other}`, JID[other].split('@')[0]);
+    out.push(s.balance, s.goal, s.category, s.recurring, s.task, USER_ID[other], `-${other}-`, `goal-${other}`, `cat-${other}`, `tx-${other}`, `task-${other}`, JID[other].split('@')[0]);
   }
   return out;
 }

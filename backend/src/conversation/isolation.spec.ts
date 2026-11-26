@@ -903,3 +903,104 @@ describe('11. leitura por cartao e meus cartoes (9b-2): so cartao da propria con
     expect((await send('C', 'cartao Nubank')).text).toBe('Você ainda não tem cartão ativo.');
   });
 });
+
+describe('12. tarefas no bot (12.2): so a tarefa da propria conta, em tudo', () => {
+  let world: World;
+  let engine: Engine;
+
+  beforeEach(() => {
+    jest.useFakeTimers({ now: T0 });
+    world = seedWorld();
+    engine = buildEngine(world, true);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  const send = (who: Who, text: string): Promise<ConversationReply> =>
+    engine.service.handleMessage({ userId: USER_ID[who], channel: 'APP', messageId: randomUUID(), text, receivedAt: new Date() });
+  const draftOf = (who: Who) => world.sessions.find((row) => row.userId === USER_ID[who])?.draft;
+  const snapshotTasks = (who: Who) => world.tasks.filter((row) => row.userId === USER_ID[who]).map((row) => `${row.id}:${row.status}:${row.title}`);
+
+  it('as quatro consultas listam so a tarefa do dono (A, B e C)', async () => {
+    for (const who of WHO) {
+      const own = SECRETS[who].task;
+      const alheios = WHO.filter((other) => other !== who).map((other) => SECRETS[other].task);
+      for (const phrase of ['minhas tarefas', 'tarefas de hoje', 'tarefas atrasadas', 'tarefas concluídas']) {
+        const reply = await send(who, phrase);
+        for (const forbidden of alheios) expect(reply.text).not.toContain(forbidden);
+      }
+      const list = await send(who, 'minhas tarefas');
+      expect(list.text).toContain(own);
+    }
+  });
+
+  it('buscar pelo termo que só casa com tarefa de B: A recebe "não achei", sem rascunho', async () => {
+    const reply = await send('A', 'concluir tarefa pagar luz beta');
+    expect(reply.text).toContain('Não achei tarefa com isso.');
+    expect(world.sessions.some((row) => row.userId === USER_ID.A)).toBe(false);
+  });
+
+  it('editar com id de B plantado no rascunho de A: recusa, B intacto, nada gravado', async () => {
+    const before = snapshotTasks('B');
+    await send('A', 'editar tarefa Lavar');
+    await send('A', '1');
+    const session = world.sessions.find((row) => row.userId === USER_ID.A)!;
+    session.draft.targetId = 'task-B';
+    await send('A', 'título invadir a tarefa de B');
+    const forged = await send('A', 'confirmar');
+    expect(forged.kind).toBe('ERROR');
+    expect(forged.text).toContain('Não encontrei mais essa tarefa.');
+    expect(snapshotTasks('B')).toEqual(before);
+    expect(world.services.tasks.update).not.toHaveBeenCalledWith(USER_ID.A, 'task-B', expect.anything());
+    expect(world.snapshot(USER_ID.B).tasks).toEqual(before.map((row) => {
+      const [id, status, title] = row.split(':');
+      return { id, status, title };
+    }));
+  });
+
+  it('A confirma a remoção de tarefa de B (id e versão de B): null igual ao inexistente, B intacto', async () => {
+    await send('B', 'apagar tarefa Pagar');
+    await send('B', '1');
+    const session = world.sessions.find((row) => row.userId === USER_ID.B)!;
+    const forged = await engine.service.confirmDraft(USER_ID.A, session.id, session.version, true);
+    const missing = await engine.service.confirmDraft(USER_ID.A, 'nao-existe', session.version, true);
+    expect(forged).toBeNull();
+    expect(forged).toEqual(missing);
+    expect(world.sessions.some((row) => row.userId === USER_ID.B)).toBe(true);
+    expect(world.tasks.some((row) => row.id === 'task-B')).toBe(true);
+    expect(world.services.tasks.remove).not.toHaveBeenCalled();
+  });
+
+  it('criar e concluir da propria conta gravam so para o dono', async () => {
+    const beforeB = snapshotTasks('B');
+    await send('A', 'criar tarefa comprar ração');
+    const done = await send('A', 'confirmar');
+    expect(done.kind).toBe('DONE');
+    expect(world.tasks.some((row) => row.userId === USER_ID.A && row.title === 'comprar ração')).toBe(true);
+    expect(snapshotTasks('B')).toEqual(beforeB);
+
+    await send('A', 'concluir tarefa Lavar');
+    await send('A', '1');
+    const concluded = await send('A', 'confirmar');
+    expect(concluded.kind).toBe('DONE');
+    expect(world.tasks.find((row) => row.id === 'task-A')?.status).toBe('DONE');
+    expect(snapshotTasks('B')).toEqual(beforeB);
+  });
+
+  it('nenhuma resposta de tarefa de A carrega segredo de B ou C', async () => {
+    for (const phrase of ['minhas tarefas', 'tarefas de hoje', 'concluir tarefa', 'editar tarefa Lavar', 'apagar tarefa Lavar']) {
+      await send('A', phrase);
+      const last = world.events.filter((row) => row.userId === USER_ID.A).at(-1);
+      expect(last).toBeTruthy();
+    }
+    for (const who of WHO) {
+      for (const forbidden of forbiddenFor(who)) {
+        for (const session of world.sessions.filter((row) => row.userId === USER_ID[who])) {
+          expect(JSON.stringify(session.draft)).not.toContain(forbidden);
+        }
+      }
+    }
+  });
+});

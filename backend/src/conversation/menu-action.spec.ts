@@ -27,11 +27,11 @@ describe('menu por botao e saida universal (12.1a)', () => {
   const lastEventOf = (who: Who) => world.events.filter((row) => row.userId === USER_ID[who]).at(-1);
 
   describe('navegacao', () => {
-    it('raiz: menu inicial com as cinco areas, sem Voltar nem Menu, e registra menu_open', async () => {
+    it('raiz: menu inicial com as seis areas, sem Voltar nem Menu, e registra menu_open', async () => {
       const reply = await click('A', 'menu');
 
       expect(reply).toMatchObject({ kind: 'MENU', state: 'IDLE', menu: { nodeId: 'menu', title: 'Menu' } });
-      expect(reply.menu?.options.map((option) => option.id)).toEqual(['inicio', 'financas', 'cartao', 'metas', 'ajuda']);
+      expect(reply.menu?.options.map((option) => option.id)).toEqual(['inicio', 'financas', 'cartao', 'metas', 'tarefas', 'ajuda']);
       expect(reply.menu?.backId).toBeUndefined();
       expect(reply.menu?.topId).toBeUndefined();
       expect(reply.text).toContain('1. 🏠 Início');
