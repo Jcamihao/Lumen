@@ -22,6 +22,8 @@ type Row = Record<string, any>;
 /** Igualdade + null + {gt} (o suficiente dos where que o GroupService emite). */
 function matches(row: Row, where: Row): boolean {
   return Object.entries(where).every(([key, cond]) => {
+    if (key === 'OR') return (cond as Row[]).some((branch) => matches(row, branch));
+    if (key === 'goal') return matches(row.goal ?? {}, cond);
     const value = row[key];
     if (cond === null) return value === null || value === undefined;
     if (typeof cond === 'object' && cond instanceof Date) return value?.getTime() === cond.getTime();
@@ -46,6 +48,7 @@ function makeDb() {
     transactions: [] as Row[],
     categories: [] as Row[],
     cards: [] as Row[],
+    goalShares: [] as Row[],
   };
 
   const withInclude = (row: Row, include?: Row): Row => {
@@ -164,6 +167,13 @@ function makeDb() {
         const user = state.users.find((u) => u.id === where.id) ?? null;
         if (!user || !select) return user;
         return Object.fromEntries(Object.keys(select).map((k) => [k, (user as Row)[k]]));
+      },
+    },
+    goalShare: {
+      deleteMany: async ({ where }: any) => {
+        const doomed = state.goalShares.filter((s) => matches(s, where));
+        state.goalShares = state.goalShares.filter((s) => !doomed.includes(s));
+        return { count: doomed.length };
       },
     },
     $queryRaw: async () => [],
@@ -554,6 +564,24 @@ describe('GroupService (contrato 11, 11a)', () => {
       ]);
     });
 
+    it('entrar em outro grupo apaga as metas compartilhadas de quem entra (criou ou recebeu)', async () => {
+      const { db, service } = build();
+      db.state.subs.push(sharedSub('user-z'));
+      db.state.memberships.push(activeMember(db, 'user-z', 'user-d'));
+      db.state.goalShares.push(
+        { goalId: 'g-d', memberUserId: 'user-a', goal: { userId: 'user-d' } },
+        { goalId: 'g-z', memberUserId: 'user-d', goal: { userId: 'user-z' } },
+        { goalId: 'g-z', memberUserId: 'user-c', goal: { userId: 'user-z' } },
+      );
+      const { token } = pendingInvite(db, 'user-a', 'dani@exemplo.com');
+
+      await service.acceptInvite('user-d', token);
+
+      expect(db.state.goalShares.map((s: Row) => `${s.goalId}:${s.memberUserId}`)).toEqual([
+        'g-z:user-c',
+      ]);
+    });
+
     it('corrida de membership (unico parcial): 409 orientando recarregar', async () => {
       const { db, service } = build();
       const { token } = pendingInvite(db, 'user-a', 'dani@exemplo.com');
@@ -603,6 +631,32 @@ describe('GroupService (contrato 11, 11a)', () => {
       seed(db);
       await service.leave('user-b');
       expect(marks(db)).toEqual({ tx: [null, 'user-a', null], cat: [null, 'user-a'] });
+    });
+
+    describe('metas compartilhadas (item 13): a saida apaga as linhas de quem saiu', () => {
+      const seedGoalShares = (db: any) => {
+        db.state.memberships.push(activeMember(db, 'user-a', 'user-b'));
+        db.state.goalShares.push(
+          { goalId: 'g-b', memberUserId: 'user-a', goal: { userId: 'user-b' } },
+          { goalId: 'g-a', memberUserId: 'user-b', goal: { userId: 'user-a' } },
+          { goalId: 'g-a', memberUserId: 'user-c', goal: { userId: 'user-a' } },
+        );
+      };
+      const remaining = (db: any) => db.state.goalShares.map((s: any) => `${s.goalId}:${s.memberUserId}`);
+
+      it('leave: apaga o que quem saiu criou ou recebeu; a meta e os outros destinatarios ficam', async () => {
+        const { db, service } = build();
+        seedGoalShares(db);
+        await service.leave('user-b');
+        expect(remaining(db)).toEqual(['g-a:user-c']);
+      });
+
+      it('removeMember: mesma regra para o membro removido', async () => {
+        const { db, service } = build();
+        seedGoalShares(db);
+        await service.removeMember('user-a', db.state.memberships[0].id);
+        expect(remaining(db)).toEqual(['g-a:user-c']);
+      });
     });
 
     it('removeMember: so os itens do membro removido voltam a ser privados', async () => {

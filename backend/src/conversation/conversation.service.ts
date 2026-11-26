@@ -307,6 +307,8 @@ interface GoalRow {
   targetAmount: number | null;
   currentAmount: number;
   targetDate: Date | null;
+  /** SHARED = meta de outra pessoa do plano Família; o bot ainda só mostra as próprias (fatia 8 muda isso). */
+  access?: 'OWNER' | 'SHARED';
 }
 /** Meta com dono e id (escrita por conversa). userId é conferido na leitura, não só no serviço. */
 interface OwnedGoalRow extends GoalRow {
@@ -4070,7 +4072,7 @@ export class ConversationService {
 
   /** Metas ativas por data-alvo (sem data por último). Percentual = floor, teto 100%. */
   private async goalsReply(userId: string): Promise<ConversationReply> {
-    const all: GoalRow[] = await this.goals.list(userId);
+    const all: GoalRow[] = (await this.goals.list(userId) as GoalRow[]).filter((goal) => goal.access !== 'SHARED');
     const active = all
       .filter((goal) => goal.status === 'ACTIVE')
       .sort((a, b) => compareYmdNullable(dateOrNull(a.targetDate), dateOrNull(b.targetDate)));
