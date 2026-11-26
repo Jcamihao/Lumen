@@ -12,3 +12,8 @@ export function isRecordNotFound(error: unknown): boolean {
 export async function lockUserRow(tx: Prisma.TransactionClient, userId: string): Promise<void> {
   await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${userId} FOR NO KEY UPDATE`;
 }
+
+/** Trava a linha da meta por id: serializa aportes e escritas de quem tem acesso a ela (dono ou membro). */
+export async function lockGoalRow(tx: Prisma.TransactionClient, goalId: string): Promise<void> {
+  await tx.$queryRaw`SELECT "id" FROM "Goal" WHERE "id" = ${goalId} FOR NO KEY UPDATE`;
+}

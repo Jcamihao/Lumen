@@ -1234,6 +1234,13 @@ describe('ConversationService', () => {
         expect(reply.text).toContain('• Reserva: R$ 500,00 guardados (sem alvo)');
       });
 
+      it('meta compartilhada por outra pessoa (plano Família) não entra na lista do bot', async () => {
+        goals.list = jest.fn(async () => [goal({ title: 'Minha', access: 'OWNER' }), goal({ title: 'Da Bia', access: 'SHARED' })]);
+        const reply = await ask('metas');
+        expect(reply.text).toContain('Minha');
+        expect(reply.text).not.toContain('Da Bia');
+      });
+
       it('aviso de metas fora da lista aparece mesmo sem nenhuma ativa', async () => {
         goals.list = jest.fn(async () => [goal({ status: 'PLANNED' }), goal({ status: 'ACHIEVED' })]);
         const reply = await ask('metas');

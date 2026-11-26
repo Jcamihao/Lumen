@@ -1,8 +1,19 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
-import { GoalStatus, TransactionType } from '@prisma/client';
+import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { GoalStatus, NotificationType, TransactionType } from '@prisma/client';
 import { GoalsService } from './goals.service';
+import { UpdateGoalSharingDto } from './dto/update-goal-sharing.dto';
 
 const decimal = (value: number) => ({ toString: () => String(value), valueOf: () => value });
+
+const GROUP = { groupOwnerId: 'user-1', memberIds: ['user-1', 'user-2', 'user-3'] };
+const NO_FAMILY = { groupOwnerId: null, memberIds: [] };
+const NAMES: Record<string, string> = { 'user-1': 'Ana', 'user-2': 'Bruno', 'user-3': 'Carla', 'user-9': 'Zoe' };
+const RECIPIENT_SHARE = { id: 'share-1', goalId: 'goal-1', memberUserId: 'user-2' };
+
+interface BuildOptions {
+  family?: { groupOwnerId: string | null; memberIds: string[] };
+  share?: unknown;
+}
 
 describe('GoalsService', () => {
   const stored = (overrides: Record<string, unknown> = {}) => ({
@@ -12,13 +23,15 @@ describe('GoalsService', () => {
     targetAmount: decimal(3000),
     currentAmount: decimal(800),
     status: GoalStatus.ACTIVE,
+    recurringAmount: null,
+    recurringDay: null,
     ...overrides,
   });
 
-  const build = (existing: unknown = stored()) => {
+  const build = (existing: unknown = stored(), options: BuildOptions = {}) => {
     const prisma = {
       goal: {
-        findFirst: jest.fn().mockResolvedValue(existing),
+        findUnique: jest.fn().mockResolvedValue(existing),
         findMany: jest.fn().mockResolvedValue([]),
         create: jest.fn().mockImplementation(({ data }: any) =>
           Promise.resolve({ id: 'goal-new', ...data }),
@@ -26,8 +39,20 @@ describe('GoalsService', () => {
         update: jest.fn().mockImplementation(({ data }: any) =>
           Promise.resolve({ ...(existing as object), ...data }),
         ),
+        delete: jest.fn().mockResolvedValue({}),
       },
-      transaction: { create: jest.fn().mockResolvedValue({}) },
+      goalShare: {
+        findUnique: jest.fn().mockResolvedValue(options.share ?? null),
+        findMany: jest.fn().mockResolvedValue([]),
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+        createMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+      transaction: {
+        create: jest.fn().mockResolvedValue({}),
+        findMany: jest.fn().mockResolvedValue([]),
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+      task: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
       $queryRaw: jest.fn().mockResolvedValue([]),
       $transaction: jest.fn(),
     };
@@ -35,16 +60,29 @@ describe('GoalsService', () => {
     const lifeEngine = { touchUserData: jest.fn().mockResolvedValue(undefined) };
     const notifications = { createNotification: jest.fn().mockResolvedValue(undefined) };
     const entitlements = { assertCanCreate: jest.fn().mockResolvedValue(undefined) };
+    const accessScope = {
+      resolveFamily: jest.fn().mockResolvedValue(options.family ?? GROUP),
+      firstNamesById: jest.fn(async (ids: string[]) => new Map(ids.map((id) => [id, NAMES[id] ?? null]))),
+    };
     const service = new GoalsService(
       prisma as any,
       lifeEngine as any,
       notifications as any,
       entitlements as any,
+      accessScope as any,
     );
 
-    return { service, prisma, lifeEngine, entitlements, notifications };
+    return { service, prisma, lifeEngine, entitlements, notifications, accessScope };
   };
 
+  const failureOf = async (work: Promise<unknown>): Promise<any> => {
+    try {
+      await work;
+    } catch (error) {
+      return error;
+    }
+    throw new Error('esperava erro e nada foi lancado');
+  };
   describe('create', () => {
     it('falha no cache após criar não transforma sucesso em erro para o chamador', async () => {
       const { service, prisma, lifeEngine } = build();
@@ -201,17 +239,100 @@ describe('GoalsService', () => {
     });
   });
 
+  describe('acesso (dono, destinatario, estranho)', () => {
+    it('dono aporta na propria meta sem consultar compartilhamento', async () => {
+      const { service, prisma } = build();
+
+      await service.contribute('user-1', 'goal-1', { amount: 100 });
+
+      expect(prisma.goalShare.findUnique).not.toHaveBeenCalled();
+      expect(prisma.transaction.create.mock.calls[0][0].data.userId).toBe('user-1');
+    });
+
+    it('destinatario com linha de compartilhamento e plano FAMILY no mesmo grupo aporta', async () => {
+      const { service, prisma } = build(stored(), { share: RECIPIENT_SHARE });
+
+      await service.contribute('user-2', 'goal-1', { amount: 100 });
+
+      expect(prisma.goalShare.findUnique).toHaveBeenCalledWith({
+        where: { goalId_memberUserId: { goalId: 'goal-1', memberUserId: 'user-2' } },
+      });
+      expect(prisma.transaction.create.mock.calls[0][0].data).toMatchObject({
+        userId: 'user-2',
+        linkedGoalId: 'goal-1',
+        type: TransactionType.TRANSFER,
+      });
+    });
+
+    it('estranho sem linha de compartilhamento recebe 404 em todas as leituras e escritas', async () => {
+      const { service, prisma } = build();
+      const calls = [
+        service.contribute('user-9', 'goal-1', { amount: 100 }),
+        service.update('user-9', 'goal-1', { title: 'x' } as any),
+        service.withdraw('user-9', 'goal-1', { amount: 1 } as any),
+        service.remove('user-9', 'goal-1'),
+        service.listContributions('user-9', 'goal-1'),
+        service.setSharing('user-9', 'goal-1', { memberUserIds: [] } as any),
+      ];
+      for (const call of calls) {
+        expect(await failureOf(call)).toBeInstanceOf(NotFoundException);
+      }
+      expect(prisma.goal.update).not.toHaveBeenCalled();
+      expect(prisma.transaction.create).not.toHaveBeenCalled();
+      expect(prisma.goal.delete).not.toHaveBeenCalled();
+    });
+
+    it('linha de compartilhamento de meta de outro grupo nao da acesso (404)', async () => {
+      const { service } = build(stored(), {
+        share: RECIPIENT_SHARE,
+        family: { groupOwnerId: 'user-2', memberIds: ['user-2', 'user-3'] },
+      });
+
+      expect(await failureOf(service.contribute('user-2', 'goal-1', { amount: 1 }))).toBeInstanceOf(
+        NotFoundException,
+      );
+    });
+
+    it('destinatario com plano caido (sem FAMILY) perde o acesso mesmo com a linha (404)', async () => {
+      const { service, prisma } = build(stored(), { share: RECIPIENT_SHARE, family: NO_FAMILY });
+
+      expect(await failureOf(service.contribute('user-2', 'goal-1', { amount: 1 }))).toBeInstanceOf(
+        NotFoundException,
+      );
+      expect(prisma.transaction.create).not.toHaveBeenCalled();
+    });
+
+    it('criador com plano caido perde o compartilhamento: destinatario recebe 404', async () => {
+      const { service } = build(stored(), {
+        share: RECIPIENT_SHARE,
+        family: { groupOwnerId: 'user-2', memberIds: ['user-2'] },
+      });
+
+      expect(await failureOf(service.contribute('user-2', 'goal-1', { amount: 1 }))).toBeInstanceOf(
+        NotFoundException,
+      );
+    });
+
+    it('dono sem FAMILY continua vendo e aportando na propria meta', async () => {
+      const { service, prisma } = build(stored(), { family: NO_FAMILY });
+
+      await service.contribute('user-1', 'goal-1', { amount: 100 });
+
+      expect(prisma.transaction.create).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('contribute', () => {
-    it('saldo e transferência usam a mesma transação, com lock limitado ao dono antes de ler', async () => {
+    it('saldo e transferencia na mesma transacao: trava por id antes de ler e conferir o acesso', async () => {
       const { service, prisma } = build();
       const order: string[] = [];
       prisma.$queryRaw.mockImplementation(async (...args: unknown[]) => {
         order.push('lock');
-        expect(args.slice(1)).toEqual(['goal-1', 'user-1']);
+        expect(args.slice(1)).toEqual(['goal-1']);
       });
-      prisma.goal.findFirst.mockImplementation(async ({ where }: { where: { id: string; userId: string } }) => {
+      prisma.goal.findUnique.mockImplementation(async ({ where }: any) => {
         order.push('read');
-        expect(where).toEqual({ id: 'goal-1', userId: 'user-1' });
+        expect(where).toEqual({ id: 'goal-1' });
         return stored();
       });
       await service.contribute('user-1', 'goal-1', { amount: 200 });
@@ -220,7 +341,15 @@ describe('GoalsService', () => {
       expect(prisma.transaction.create).toHaveBeenCalledTimes(1);
     });
 
-    it('erro na transferência aborta o bloco financeiro antes dos efeitos auxiliares', async () => {
+    it('soma o aporte de quem recebeu ao saldo da meta', async () => {
+      const { service, prisma } = build(stored({ currentAmount: decimal(800) }), { share: RECIPIENT_SHARE });
+
+      await service.contribute('user-2', 'goal-1', { amount: 200 });
+
+      expect(Number(prisma.goal.update.mock.calls[0][0].data.currentAmount)).toBe(1000);
+    });
+
+    it('erro na transferencia aborta o bloco financeiro antes dos efeitos auxiliares', async () => {
       const { service, prisma, lifeEngine, notifications } = build();
       prisma.transaction.create.mockRejectedValue(new Error('synthetic transfer failure'));
       await expect(service.contribute('user-1', 'goal-1', { amount: 200 })).rejects.toThrow(
@@ -231,7 +360,7 @@ describe('GoalsService', () => {
       expect(notifications.createNotification).not.toHaveBeenCalled();
     });
 
-    it('cache ou notificação falhando após commit não devolvem erro financeiro', async () => {
+    it('cache ou notificacao falhando apos commit nao devolvem erro financeiro', async () => {
       const { service, prisma, lifeEngine, notifications } = build(
         stored({ currentAmount: decimal(2900) }),
       );
@@ -247,14 +376,6 @@ describe('GoalsService', () => {
       expect(prisma.transaction.create).toHaveBeenCalledTimes(1);
     });
 
-    it('meta alheia ou inexistente não grava nada dentro da transação', async () => {
-      const { service, prisma } = build(null);
-      await expect(service.contribute('user-1', 'foreign-goal', { amount: 200 })).rejects.toThrow(
-        NotFoundException,
-      );
-      expect(prisma.goal.update).not.toHaveBeenCalled();
-      expect(prisma.transaction.create).not.toHaveBeenCalled();
-    });
     it('meta com alvo: aporte que atinge o valor marca ACHIEVED', async () => {
       const { service, prisma } = build(stored({ currentAmount: decimal(2900) }));
 
@@ -264,11 +385,124 @@ describe('GoalsService', () => {
     });
 
     it('meta SEM alvo: aporte grande nao marca ACHIEVED sozinho', async () => {
-      const { service, prisma } = build(stored({ targetAmount: null, currentAmount: decimal(0) }));
+      const { service, prisma, notifications } = build(
+        stored({ targetAmount: null, currentAmount: decimal(0) }),
+      );
 
       await service.contribute('user-1', 'goal-1', { amount: 999999 } as any);
 
       expect(prisma.goal.update.mock.calls[0][0].data.status).toBe(GoalStatus.ACTIVE);
+      expect(notifications.createNotification).not.toHaveBeenCalled();
+    });
+
+    it('conclusao feita por quem recebeu notifica criador e quem aportou', async () => {
+      const { service, notifications } = build(stored({ currentAmount: decimal(2900) }), {
+        share: RECIPIENT_SHARE,
+      });
+
+      await service.contribute('user-2', 'goal-1', { amount: 200 });
+
+      expect(notifications.createNotification).toHaveBeenCalledTimes(2);
+      expect(notifications.createNotification).toHaveBeenCalledWith(
+        'user-2',
+        NotificationType.SYSTEM,
+        'Meta concluída',
+        expect.stringContaining('Parabéns'),
+      );
+      expect(notifications.createNotification).toHaveBeenCalledWith(
+        'user-1',
+        NotificationType.SYSTEM,
+        'Meta concluída',
+        expect.stringContaining('foi concluída'),
+      );
+    });
+
+    it('conclusao feita pelo proprio criador notifica so uma vez', async () => {
+      const { service, notifications } = build(stored({ currentAmount: decimal(2900) }));
+
+      await service.contribute('user-1', 'goal-1', { amount: 200 });
+
+      expect(notifications.createNotification).toHaveBeenCalledTimes(1);
+      expect(notifications.createNotification.mock.calls[0][0]).toBe('user-1');
+    });
+
+    it('meta ja concluida nao notifica de novo', async () => {
+      const { service, notifications } = build(
+        stored({ currentAmount: decimal(3100), status: GoalStatus.ACHIEVED }),
+      );
+
+      await service.contribute('user-1', 'goal-1', { amount: 50 });
+
+      expect(notifications.createNotification).not.toHaveBeenCalled();
+    });
+
+    it('atualiza o cache dos dois: quem aportou e o criador', async () => {
+      const { service, lifeEngine } = build(stored(), { share: RECIPIENT_SHARE });
+
+      await service.contribute('user-2', 'goal-1', { amount: 100 });
+
+      expect(lifeEngine.touchUserData.mock.calls.map((call) => call[0]).sort()).toEqual([
+        'user-1',
+        'user-2',
+      ]);
+    });
+
+    it('meta alheia ou inexistente nao grava nada dentro da transacao', async () => {
+      const { service, prisma } = build(null);
+      await expect(service.contribute('user-1', 'foreign-goal', { amount: 200 })).rejects.toThrow(
+        NotFoundException,
+      );
+      expect(prisma.goal.update).not.toHaveBeenCalled();
+      expect(prisma.transaction.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('update por quem recebeu', () => {
+    it('edita titulo, descricao, valor-alvo, data e status', async () => {
+      const { service, prisma } = build(stored(), { share: RECIPIENT_SHARE });
+
+      await service.update('user-2', 'goal-1', {
+        title: 'Viagem 2',
+        description: 'Europa',
+        targetAmount: null,
+        targetDate: '2027-01-01',
+        status: GoalStatus.PAUSED,
+      } as any);
+
+      expect(prisma.goal.update).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['currentAmount', { currentAmount: 10 }],
+      ['recurringAmount', { recurringAmount: 50 }],
+      ['recurringAmount null', { recurringAmount: null }],
+      ['recurringDay', { recurringDay: 5 }],
+    ])('altera %s: 403 com mensagem clara e nada gravado', async (_campo, dto) => {
+      const { service, prisma } = build(stored(), { share: RECIPIENT_SHARE });
+
+      const error = await failureOf(service.update('user-2', 'goal-1', dto as any));
+
+      expect(error).toBeInstanceOf(ForbiddenException);
+      expect(error.message).toBe('Quem recebeu a meta nao pode mexer no saldo nem no aporte automatico.');
+      expect(prisma.goal.update).not.toHaveBeenCalled();
+    });
+
+    it('reativar conta a vaga do CRIADOR, nao a de quem recebeu', async () => {
+      const { service, entitlements } = build(stored({ status: GoalStatus.PAUSED }), {
+        share: RECIPIENT_SHARE,
+      });
+
+      await service.update('user-2', 'goal-1', { status: GoalStatus.ACTIVE } as any);
+
+      expect(entitlements.assertCanCreate).toHaveBeenCalledWith('user-1', 'goals');
+    });
+
+    it('criador continua podendo mexer em saldo e aporte automatico', async () => {
+      const { service, prisma } = build();
+
+      await service.update('user-1', 'goal-1', { currentAmount: 10, recurringDay: 5 } as any);
+
+      expect(prisma.goal.update).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -280,6 +514,218 @@ describe('GoalsService', () => {
       const [result] = await service.list('user-1');
 
       expect(result.targetAmount).toBeNull();
+    });
+
+    it('meta propria: access OWNER, sem nome de dono e com quem recebeu (nomes)', async () => {
+      const { service, prisma } = build();
+      prisma.goal.findMany.mockResolvedValue([stored()]);
+      prisma.goalShare.findMany.mockResolvedValue([{ goalId: 'goal-1', memberUserId: 'user-2' }]);
+
+      const [item] = await service.list('user-1');
+
+      expect(item).toMatchObject({
+        access: 'OWNER',
+        ownerFirstName: null,
+        sharedWith: [{ userId: 'user-2', firstName: 'Bruno' }],
+      });
+    });
+
+    it('meta de outra pessoa: access SHARED, primeiro nome do dono e sharedWith vazio', async () => {
+      const { service, prisma } = build(stored(), { share: RECIPIENT_SHARE });
+      prisma.goal.findMany.mockResolvedValue([stored()]);
+
+      const [item] = await service.list('user-2');
+
+      expect(item).toMatchObject({ access: 'SHARED', ownerFirstName: 'Ana', sharedWith: [] });
+    });
+
+    it('busca metas de outros so entre os membros FAMILY do grupo que tem linha para quem le', async () => {
+      const { service, prisma } = build(stored(), { share: RECIPIENT_SHARE });
+
+      await service.list('user-2');
+
+      const where = prisma.goal.findMany.mock.calls[0][0].where;
+      expect(where.OR[0]).toEqual({ userId: 'user-2' });
+      expect(where.OR[1]).toEqual({
+        userId: { in: ['user-1', 'user-3'] },
+        shares: { some: { memberUserId: 'user-2' } },
+      });
+    });
+
+    it('quem recebeu linha de plano caido nao ve o compartilhamento (filtra por membros FAMILY ativos)', async () => {
+      const { service, prisma } = build();
+      prisma.goal.findMany.mockResolvedValue([stored()]);
+
+      await service.list('user-1');
+
+      expect(prisma.goalShare.findMany.mock.calls[0][0].where).toMatchObject({
+        memberUserId: { in: GROUP.memberIds },
+      });
+    });
+
+    it('sem plano FAMILY: nada de outros e nenhum sharedWith', async () => {
+      const { service, prisma } = build(stored(), { family: NO_FAMILY });
+      prisma.goal.findMany.mockResolvedValue([stored()]);
+
+      const [item] = await service.list('user-1');
+
+      expect(prisma.goal.findMany.mock.calls[0][0].where.OR[1].userId).toEqual({ in: [] });
+      expect(item.sharedWith).toEqual([]);
+    });
+  });
+
+  describe('listContributions (quem colocou quanto)', () => {
+    const rows = () => [
+      { id: 't1', userId: 'user-1', description: 'Aporte', amount: decimal(500), date: new Date(), type: TransactionType.TRANSFER },
+      { id: 't2', userId: 'user-2', description: 'Aporte 2', amount: decimal(300), date: new Date(), type: TransactionType.TRANSFER },
+    ];
+
+    it('lista lancamentos de qualquer pessoa ligados a meta, com primeiro nome e mine', async () => {
+      const { service, prisma } = build(stored(), { share: RECIPIENT_SHARE });
+      prisma.transaction.findMany.mockResolvedValue(rows());
+
+      const result = await service.listContributions('user-2', 'goal-1');
+
+      expect(prisma.transaction.findMany.mock.calls[0][0].where).toEqual({ linkedGoalId: 'goal-1' });
+      expect(result).toMatchObject([
+        { id: 't1', amount: 500, contributorFirstName: 'Ana', mine: false },
+        { id: 't2', amount: 300, contributorFirstName: 'Bruno', mine: true },
+      ]);
+      expect(result[0]).not.toHaveProperty('userId');
+    });
+
+    it('dono ve a mesma lista (mine marca os proprios)', async () => {
+      const { service, prisma } = build();
+      prisma.transaction.findMany.mockResolvedValue(rows());
+
+      const result = await service.listContributions('user-1', 'goal-1');
+
+      expect(result.map((r) => r.mine)).toEqual([true, false]);
+    });
+  });
+
+  describe('saque e remocao so do criador', () => {
+    it('quem recebeu nao saca: 403 e nada gravado', async () => {
+      const { service, prisma } = build(stored(), { share: RECIPIENT_SHARE });
+
+      const error = await failureOf(service.withdraw('user-2', 'goal-1', { amount: 100 } as any));
+
+      expect(error).toBeInstanceOf(ForbiddenException);
+      expect(prisma.goal.update).not.toHaveBeenCalled();
+      expect(prisma.transaction.create).not.toHaveBeenCalled();
+    });
+
+    it('quem recebeu nao apaga: 403 e meta mantida', async () => {
+      const { service, prisma } = build(stored(), { share: RECIPIENT_SHARE });
+
+      expect(await failureOf(service.remove('user-2', 'goal-1'))).toBeInstanceOf(ForbiddenException);
+      expect(prisma.goal.delete).not.toHaveBeenCalled();
+    });
+
+    it('criador apaga a propria meta', async () => {
+      const { service, prisma } = build();
+
+      await service.remove('user-1', 'goal-1');
+
+      expect(prisma.goal.delete).toHaveBeenCalledWith({ where: { id: 'goal-1' } });
+    });
+  });
+
+  describe('share-candidates', () => {
+    it('pessoas do grupo FAMILY com primeiro nome, exceto eu', async () => {
+      const { service } = build();
+
+      expect(await service.shareCandidates('user-1')).toEqual([
+        { userId: 'user-2', firstName: 'Bruno' },
+        { userId: 'user-3', firstName: 'Carla' },
+      ]);
+    });
+
+    it('sem plano FAMILY: lista vazia', async () => {
+      const { service } = build(stored(), { family: NO_FAMILY });
+
+      expect(await service.shareCandidates('user-1')).toEqual([]);
+    });
+  });
+
+  describe('setSharing (so o criador, plano FAMILY, ids do grupo)', () => {
+    it('substitui o conjunto numa transacao, com lock antes das gravacoes, e devolve os nomes', async () => {
+      const { service, prisma } = build();
+
+      const result = await service.setSharing('user-1', 'goal-1', Object.assign(new UpdateGoalSharingDto(), { memberUserIds: ['user-2', 'user-3'] }));
+
+      expect(prisma.goalShare.deleteMany).toHaveBeenCalledWith({
+        where: { goalId: 'goal-1', memberUserId: { notIn: ['user-2', 'user-3'] } },
+      });
+      expect(prisma.goalShare.createMany).toHaveBeenCalledWith({
+        data: [
+          { goalId: 'goal-1', memberUserId: 'user-2' },
+          { goalId: 'goal-1', memberUserId: 'user-3' },
+        ],
+        skipDuplicates: true,
+      });
+      expect(prisma.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        prisma.goalShare.deleteMany.mock.invocationCallOrder[0],
+      );
+      expect(result).toEqual({
+        sharedWith: [
+          { userId: 'user-2', firstName: 'Bruno' },
+          { userId: 'user-3', firstName: 'Carla' },
+        ],
+      });
+    });
+
+    it('lista vazia limpa o compartilhamento e nao cria linhas', async () => {
+      const { service, prisma } = build();
+
+      const result = await service.setSharing('user-1', 'goal-1', Object.assign(new UpdateGoalSharingDto(), { memberUserIds: [] }));
+
+      expect(prisma.goalShare.deleteMany).toHaveBeenCalledWith({
+        where: { goalId: 'goal-1', memberUserId: { notIn: [] } },
+      });
+      expect(prisma.goalShare.createMany).not.toHaveBeenCalled();
+      expect(result).toEqual({ sharedWith: [] });
+    });
+
+    it('criador sem plano FAMILY: 403 com code FAMILY_ONLY e mensagem, sem gravar', async () => {
+      const { service, prisma } = build(stored(), { family: NO_FAMILY });
+
+      const error = await failureOf(service.setSharing('user-1', 'goal-1', Object.assign(new UpdateGoalSharingDto(), { memberUserIds: ['user-2'] })));
+
+      expect(error).toBeInstanceOf(ForbiddenException);
+      expect(error.getResponse()).toMatchObject({
+        code: 'FAMILY_ONLY',
+        message: 'Metas compartilhadas são do plano Família. Veja os planos em Plano.',
+      });
+      expect(prisma.goalShare.deleteMany).not.toHaveBeenCalled();
+      expect(prisma.goalShare.createMany).not.toHaveBeenCalled();
+    });
+
+    it('quem recebeu nao muda a lista: 403 de criador, sem gravar', async () => {
+      const { service, prisma } = build(stored(), { share: RECIPIENT_SHARE });
+
+      const error = await failureOf(service.setSharing('user-2', 'goal-1', Object.assign(new UpdateGoalSharingDto(), { memberUserIds: ['user-3'] })));
+
+      expect(error).toBeInstanceOf(ForbiddenException);
+      expect(error.message).toBe('So quem criou a meta pode fazer isso.');
+      expect(prisma.goalShare.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('id fora do grupo (ou de quem nao e FAMILY) vira 400, sem gravar', async () => {
+      const { service, prisma } = build();
+
+      expect(
+        await failureOf(service.setSharing('user-1', 'goal-1', Object.assign(new UpdateGoalSharingDto(), { memberUserIds: ['user-9'] }))),
+      ).toBeInstanceOf(BadRequestException);
+      expect(prisma.goalShare.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('o proprio criador nao entra na lista: 400', async () => {
+      const { service } = build();
+
+      expect(
+        await failureOf(service.setSharing('user-1', 'goal-1', Object.assign(new UpdateGoalSharingDto(), { memberUserIds: ['user-1'] }))),
+      ).toBeInstanceOf(BadRequestException);
     });
   });
 

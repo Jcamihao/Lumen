@@ -169,6 +169,7 @@ model User {
   creditCards                   CreditCard[]
   financeCategories             FinanceCategory[]
   goals                         Goal[]
+  goalShares                    GoalShare[]
   reminders                     Reminder[]
   insights                      Insight[]
   forecasts                     Forecast[]
@@ -302,8 +303,23 @@ model Goal {
   tasks           Task[]
   transactions    Transaction[]
   reminders       Reminder[]
+  shares          GoalShare[]
 
   @@index([userId, status])
+}
+
+// Meta compartilhada com membro do grupo Familia (item 13, fatia 2). Linha = o membro recebe a meta.
+// Plano caido deixa a linha dormente (a leitura exige FAMILY); saida de membro apaga a linha.
+model GoalShare {
+  id           String   @id @default(uuid())
+  goalId       String
+  memberUserId String
+  createdAt    DateTime @default(now())
+  goal         Goal     @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  member       User     @relation(fields: [memberUserId], references: [id], onDelete: Cascade)
+
+  @@unique([goalId, memberUserId])
+  @@index([memberUserId])
 }
 
 model Task {
