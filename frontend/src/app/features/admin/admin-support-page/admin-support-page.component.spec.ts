@@ -112,6 +112,14 @@ describe('AdminSupportPageComponent — Conceder plano', () => {
     expect(billing.createGrant).not.toHaveBeenCalled();
   });
 
+  it('concessão FAMILY aparece com o rotulo "Família"', () => {
+    billing.listGrants.and.returnValue(of([grant({ plan: 'FAMILY' })]));
+
+    create();
+
+    expect(text()).toContain('Família');
+  });
+
   it('revogar chama revokeGrant com o id da concessão', () => {
     billing.listGrants.and.returnValue(of([grant()]));
     create();

@@ -32,6 +32,7 @@ const GRANT_STATUS_TONES: Record<SubscriptionStatus, string> = {
 const GRANT_PLAN_LABELS: Record<GrantView['plan'], string> = {
   INDIVIDUAL: 'Individual',
   SHARED: 'Compartilhado',
+  FAMILY: 'Família',
 };
 
 @Component({
