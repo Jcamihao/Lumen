@@ -13,6 +13,7 @@ import { formatLocalDateLabel, todayLocalInputValue } from '../../../core/utils/
 import { BudgetRow, buildBudgetRows } from '../../../core/utils/budget.utils';
 import { focusField } from '../../../core/utils/focus.utils';
 import { activeCards, cardIdForPayload, isCreditExpense } from '../../../core/utils/credit-card.utils';
+import { envelopeSelectLabel } from '../../../core/utils/envelope-sharing.utils';
 import { formatCurrency } from '../../../core/utils/money.utils';
 import { paymentMethodLabel } from '../../../core/utils/payment-method.utils';
 import { buildSpendingBreakdown } from '../../../core/utils/spending.utils';
@@ -205,6 +206,10 @@ export class FinancesPageComponent {
   protected creditExpenseSelected() {
     const raw = this.form.getRawValue();
     return isCreditExpense(raw.type, raw.paymentMethod);
+  }
+
+  protected envelopeLabel(envelope: Envelope) {
+    return envelopeSelectLabel(envelope);
   }
 
   protected refreshEnvelopes() {

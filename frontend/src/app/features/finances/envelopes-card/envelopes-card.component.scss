@@ -111,6 +111,78 @@
   gap: 0.5rem;
 }
 
+.envelope-row__people {
+  display: grid;
+  gap: 0.25rem;
+  font-size: 0.85rem;
+  color: var(--text-medium);
+}
+
+.envelope-row__people-title {
+  font-weight: 700;
+}
+
+.envelope-row__people-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.envelope-row__sharing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.85rem;
+  color: var(--text-medium);
+
+  .material-symbols-rounded {
+    font-size: 1.1rem;
+  }
+}
+
+.envelope-row__sharing-label {
+  flex: 1 1 auto;
+}
+
+.envelope-row__sharing-panel {
+  display: grid;
+  gap: 0.6rem;
+  padding-top: 0.35rem;
+  border-top: 1px solid var(--border);
+}
+
+.envelope-row__sharing-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+
+  legend {
+    width: 100%;
+    margin-bottom: 0.3rem;
+    padding: 0;
+    font-size: 0.82rem;
+    color: var(--text-medium);
+  }
+}
+
+.envelope-row__sharing-option {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.86rem;
+  cursor: pointer;
+
+  input[type="checkbox"] {
+    width: 1.1rem;
+    height: 1.1rem;
+    accent-color: var(--accent);
+  }
+}
+
 @media (max-width: 760px) {
   .envelope-form__wide {
     grid-column: auto;
