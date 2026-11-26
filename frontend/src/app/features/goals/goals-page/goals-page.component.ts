@@ -4,12 +4,24 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { finalize } from 'rxjs';
-import { Goal, GoalContribution } from '../../../core/models/domain.models';
+import { Goal, GoalContribution, GoalSharePerson } from '../../../core/models/domain.models';
 import { AuthService } from '../../../core/services/auth.service';
 import { LifeApiService } from '../../../core/services/life-api.service';
 import { ToastService } from '../../../core/services/toast.service';
 import { formatDayLabel } from '../../../core/utils/date.utils';
 import { focusField } from '../../../core/utils/focus.utils';
+import {
+  canManageGoal,
+  ContributionTotal,
+  contributionTotalsByPerson,
+  contributorLabel,
+  GOAL_SHARE_MAX_MEMBERS,
+  isSharedGoal,
+  mergeGoalUpdate,
+  readGoalSharingErrorMessage,
+  sharedByLabel,
+  sharedWithLabel,
+} from '../../../core/utils/goal-sharing.utils';
 import { readErrorMessage } from '../../../core/utils/http-error.utils';
 import { formatCurrency } from '../../../core/utils/money.utils';
 import { readPlanLimitAction, readPlanLimitMessage } from '../../../core/utils/plan-limit.utils';
@@ -60,6 +72,19 @@ export class GoalsPageComponent {
   protected readonly withdrawGoalId = signal<string | null>(null);
   protected readonly withdrawAmount = signal(0);
 
+  // Compartilhamento: o criador escolhe com quem divide a meta
+  protected readonly shareCandidates = signal<GoalSharePerson[]>([]);
+  protected readonly sharingGoalId = signal<string | null>(null);
+  protected readonly sharingDraftIds = signal<string[]>([]);
+  protected readonly savingSharingGoalId = signal<string | null>(null);
+  protected readonly contributionTotals = computed(() => {
+    const totalsByGoal: Record<string, ContributionTotal[]> = {};
+    for (const [goalId, contributions] of Object.entries(this.goalContributions())) {
+      totalsByGoal[goalId] = contributionTotalsByPerson(contributions);
+    }
+    return totalsByGoal;
+  });
+
   protected readonly form = this.fb.nonNullable.group({
     title: ['', [Validators.required, Validators.minLength(2)]],
     description: [''],
@@ -83,6 +108,7 @@ export class GoalsPageComponent {
 
   constructor() {
     this.reload();
+    this.loadShareCandidates();
   }
 
   protected toggleContributions(goalId: string) {
@@ -384,6 +410,110 @@ export class GoalsPageComponent {
     return formatDayLabel(date, { day: '2-digit', month: 'short', year: 'numeric' });
   }
 
+  protected canManage(goal: Goal) {
+    return canManageGoal(goal);
+  }
+
+  protected isShared(goal: Goal) {
+    return isSharedGoal(goal);
+  }
+
+  protected sharedByText(goal: Goal) {
+    return sharedByLabel(goal);
+  }
+
+  protected sharedWithText(goal: Goal) {
+    return sharedWithLabel(goal);
+  }
+
+  protected contributorName(contribution: GoalContribution) {
+    return contributorLabel(contribution);
+  }
+
+  protected totalsOf(goalId: string): ContributionTotal[] {
+    return this.contributionTotals()[goalId] ?? [];
+  }
+
+  protected canShare(goal: Goal) {
+    return canManageGoal(goal) && (this.shareCandidates().length > 0 || !!goal.sharedWith?.length);
+  }
+
+  /** Candidatos primeiro; quem ja recebeu a meta entra mesmo se sair da lista, para nao desmarcar sem querer. */
+  protected shareOptionsOf(goal: Goal): GoalSharePerson[] {
+    const people = new Map<string, GoalSharePerson>();
+    for (const person of [...this.shareCandidates(), ...(goal.sharedWith ?? [])]) {
+      if (!people.has(person.userId)) people.set(person.userId, person);
+    }
+    return [...people.values()];
+  }
+
+  protected isSharingOpen(goalId: string) {
+    return this.sharingGoalId() === goalId;
+  }
+
+  protected toggleSharing(goal: Goal) {
+    if (this.isSharingOpen(goal.id)) {
+      this.cancelSharing();
+      return;
+    }
+
+    this.sharingGoalId.set(goal.id);
+    this.sharingDraftIds.set((goal.sharedWith ?? []).map((person) => person.userId));
+  }
+
+  protected cancelSharing() {
+    this.sharingGoalId.set(null);
+  }
+
+  protected isSharingChecked(userId: string) {
+    return this.sharingDraftIds().includes(userId);
+  }
+
+  protected isSharingOptionDisabled(userId: string) {
+    return !this.isSharingChecked(userId) && this.sharingDraftIds().length >= GOAL_SHARE_MAX_MEMBERS;
+  }
+
+  protected toggleSharingMember(userId: string, checked: boolean) {
+    this.sharingDraftIds.update((ids) => {
+      if (!checked) return ids.filter((id) => id !== userId);
+      if (ids.includes(userId) || ids.length >= GOAL_SHARE_MAX_MEMBERS) return ids;
+      return [...ids, userId];
+    });
+  }
+
+  protected saveSharing(goal: Goal) {
+    if (this.savingSharingGoalId()) return;
+
+    this.savingSharingGoalId.set(goal.id);
+    this.api
+      .setGoalSharing(goal.id, this.sharingDraftIds())
+      .pipe(
+        finalize(() => this.savingSharingGoalId.set(null)),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe({
+        next: ({ sharedWith }) => {
+          this.upsertGoal({ ...goal, sharedWith });
+          this.sharingGoalId.set(null);
+          this.toast.success('Compartilhamento atualizado.');
+        },
+        error: (error) =>
+          this.toast.error(
+            readGoalSharingErrorMessage(error, 'Não foi possível salvar o compartilhamento.'),
+          ),
+      });
+  }
+
+  private loadShareCandidates() {
+    this.api
+      .listGoalShareCandidates()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (candidates) => this.shareCandidates.set(candidates),
+        error: () => this.shareCandidates.set([]),
+      });
+  }
+
   private reload() {
     this.api
       .listGoals()
@@ -398,7 +528,7 @@ export class GoalsPageComponent {
       const existingIndex = current.findIndex((item) => item.id === goal.id);
       if (existingIndex === -1) return this.sortGoals([goal, ...current]);
       const next = [...current];
-      next[existingIndex] = goal;
+      next[existingIndex] = mergeGoalUpdate(current[existingIndex], goal);
       return this.sortGoals(next);
     });
   }
