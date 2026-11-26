@@ -18,6 +18,7 @@ import {
   ForecastAccuracy,
   Goal,
   GoalContribution,
+  GoalSharePerson,
   ImportJobHistoryEntry,
   ImportPreview,
   Insight,
@@ -328,6 +329,17 @@ export class LifeApiService {
   listGoalContributions(goalId: string) {
     return this.http.get<GoalContribution[]>(
       `${environment.apiBaseUrl}/goals/${goalId}/contributions`,
+    );
+  }
+
+  listGoalShareCandidates() {
+    return this.http.get<GoalSharePerson[]>(`${environment.apiBaseUrl}/goals/share-candidates`);
+  }
+
+  setGoalSharing(goalId: string, memberUserIds: string[]) {
+    return this.http.put<{ sharedWith: GoalSharePerson[] }>(
+      `${environment.apiBaseUrl}/goals/${goalId}/sharing`,
+      { memberUserIds },
     );
   }
 
