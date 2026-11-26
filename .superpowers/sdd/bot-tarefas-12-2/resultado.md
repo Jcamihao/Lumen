@@ -30,4 +30,4 @@ Criar, listar (4 filtros), concluir, editar e apagar tarefas pelo motor de conve
 ## Achados do caminho
 - O `node_modules` da pasta principal tinha client Prisma gerado 13:35 de um schema com `BillingPlan.FAMILY` (experimento do item 13 de outra sessão neste node_modules); o `tsc` quebrou com "FAMILY not assignable" até `npx prisma generate` regenerar do schema real. Nada no repositório tinha FAMILY.
 - Contêineres de TERCEIROS caídos por OOM do sistema (26/11, mensagem do harness): `wa-akg-db` (rede 172.17.0.1:5432) e `detect-objects` — não são dos testes das sessões; dono precisa religar/rever. `orquestrador-ia-*` seguem esperando `docker start` do dono.
-- O push voltou a funcionar nesta sessão (`git ls-remote` ok; a outra sessão já tinha empurrado develop/master/tags até `0679611`/`ba85642`).
+- Push: `ls-remote` le (anonimo), mas `git push` seguiu sem credencial de escrita (`could not read Username`). Develop local (`e819fb7`) e tag `v1.27.0` ficam aguardando o push do dono, como nas fases anteriores.
