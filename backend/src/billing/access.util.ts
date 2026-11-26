@@ -1,4 +1,4 @@
-import { PLAN_RANK, PlanId } from './plans.catalog';
+import { getPlan, isGroupPlan, PLAN_RANK, PlanId } from './plans.catalog';
 
 export const GRACE_DAYS = 7;
 
@@ -6,7 +6,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const SAO_PAULO_OFFSET_MS = 3 * 60 * 60 * 1000; // UTC-3 fixo (sem horário de verão)
 
 export interface SubscriptionLike {
-  plan: 'INDIVIDUAL' | 'SHARED';
+  plan: 'INDIVIDUAL' | 'SHARED' | 'FAMILY';
   status: 'PENDING' | 'ACTIVE' | 'PAST_DUE' | 'CANCELED' | 'EXPIRED';
   currentPeriodEnd: Date | null;
   source: 'ASAAS' | 'GRANT';
@@ -43,6 +43,13 @@ export function pickEffectivePlan(
     }
   }
   return best;
+}
+
+/** Vagas do grupo: maior capacidade entre as assinaturas de grupo ativas do pagador (0 sem grupo ativo). */
+export function groupSeatsOf(subs: SubscriptionLike[], now: Date): number {
+  return subs
+    .filter((sub) => isGroupPlan(sub.plan) && subscriptionGrantsAccess(sub, now))
+    .reduce((seats, sub) => Math.max(seats, getPlan(sub.plan).seats), 0);
 }
 
 /** Janela [start, end) do mês corrente em America/Sao_Paulo, em instantes UTC. */

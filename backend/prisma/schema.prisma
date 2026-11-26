@@ -774,6 +774,7 @@ model AssistantTurn {
 enum BillingPlan {
   INDIVIDUAL
   SHARED
+  FAMILY
 }
 
 enum SubscriptionStatus {

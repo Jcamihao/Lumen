@@ -7,11 +7,11 @@ import {
 import { createHash, randomBytes } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { subscriptionGrantsAccess } from './access.util';
+import { groupSeatsOf, subscriptionGrantsAccess } from './access.util';
 import { lockUserRow } from '../access-scope/lock';
 import { firstNameOf } from '../access-scope/shared-view';
 import { CreateGroupInviteDto } from './dto/create-group-invite.dto';
-import { getPlan } from './plans.catalog';
+import { getPlan, GROUP_PLANS } from './plans.catalog';
 
 /** Validade do convite (contrato 11, D4). */
 const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -60,7 +60,7 @@ export interface CreatedInviteView extends GroupInviteView {
 }
 
 /**
- * Grupo do plano Compartilhado (contrato 11, 11a). Servico UNICO de acesso a
+ * Grupo dos planos de grupo, Compartilhado e Família (contrato 11, 11a; item 13). Servico UNICO de acesso a
  * GroupMembership/GroupInvite (D12): todo `userId` vem do token; em 11a nada de
  * dado e compartilhado — a associacao so muda o plano efetivo (D6).
  */
@@ -103,7 +103,7 @@ export class GroupService {
         orderBy: { createdAt: 'asc' },
       }),
       this.prisma.subscription.findMany({
-        where: { ownerUserId: userId, plan: 'SHARED' },
+        where: { ownerUserId: userId, plan: { in: [...GROUP_PLANS] } },
       }),
     ]);
     const ownedAny = members.length > 0 || invites.length > 0;
@@ -114,7 +114,8 @@ export class GroupService {
     return {
       role: 'owner',
       planActive,
-      seats: getPlan('SHARED').seats,
+      // Plano caido: segue mostrando a capacidade do Compartilhado, como antes (o pagador reassina e reconvida).
+      seats: groupSeatsOf(ownerSubs, now) || getPlan('SHARED').seats,
       members: members.map((m) => ({
         id: m.id,
         email: m.member.email,
@@ -132,7 +133,7 @@ export class GroupService {
 
   /**
    * Trava das acoes de pagador (D12): membro chamado aqui ouve 403; quem nao e
-   * pagador com SHARED ativo (pelo subscriptionGrantsAccess, D11) tambem ouve 403.
+   * pagador com plano de grupo ativo (pelo subscriptionGrantsAccess, D11) tambem ouve 403.
    */
   private async assertPayer(userId: string, now: Date): Promise<void> {
     const memberOf = await this.prisma.groupMembership.findFirst({
@@ -145,11 +146,11 @@ export class GroupService {
       );
     }
     const subs = await this.prisma.subscription.findMany({
-      where: { ownerUserId: userId, plan: 'SHARED' },
+      where: { ownerUserId: userId, plan: { in: [...GROUP_PLANS] } },
     });
     if (!subs.some((s) => subscriptionGrantsAccess(s, now))) {
       throw new ForbiddenException(
-        'Somente o pagador de um plano Compartilhado ativo gerencia o grupo.',
+        'Somente o pagador de um plano Compartilhado ou Família ativo gerencia o grupo.',
       );
     }
   }
@@ -251,7 +252,6 @@ export class GroupService {
       );
     }
 
-    const seats = getPlan('SHARED').seats;
     try {
       await this.prisma.$transaction(async (tx) => {
         // Serializa aceites do mesmo grupo (a busca de lugares + saida do grupo anterior).
@@ -260,11 +260,12 @@ export class GroupService {
         await lockUserRow(tx, userId);
 
         const ownerSubs = await tx.subscription.findMany({
-          where: { ownerUserId: invite.ownerUserId, plan: 'SHARED' },
+          where: { ownerUserId: invite.ownerUserId, plan: { in: [...GROUP_PLANS] } },
         });
         if (!ownerSubs.some((s) => subscriptionGrantsAccess(s, new Date()))) {
           throw new ConflictException('O plano deste grupo nao esta ativo.');
         }
+        const seats = groupSeatsOf(ownerSubs, new Date());
         const activeMembers = await tx.groupMembership.count({
           where: { ownerUserId: invite.ownerUserId, leftAt: null },
         });

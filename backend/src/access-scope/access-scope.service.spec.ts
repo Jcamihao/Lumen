@@ -70,6 +70,12 @@ describe('AccessScopeService.resolve (quem le, com membership e plano conferidos
     expect(await access.resolve('user-a')).toEqual({ groupOwnerId: 'user-a', memberIds: ['user-a'] });
   });
 
+  it('pagador com FAMILY ativo (item 13) tambem tem grupo: ele mesmo', async () => {
+    const { access, state } = build();
+    state.subs.push(sub('user-a', { plan: 'FAMILY' }));
+    expect(await access.resolve('user-a')).toEqual({ groupOwnerId: 'user-a', memberIds: ['user-a'] });
+  });
+
   it('membro ativo ve o grupo do pagador e os outros membros ativos', async () => {
     const { access, state } = build();
     state.subs.push(sub('user-a'));

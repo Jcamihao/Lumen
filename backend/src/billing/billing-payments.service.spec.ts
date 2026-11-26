@@ -115,6 +115,16 @@ describe('BillingPaymentsService#checkout', () => {
     expect(asaasClient.createCheckout).not.toHaveBeenCalled();
   });
 
+  it('rejeita plano Familia (item 13: nao vendavel) com a mensagem padrao, sem chamar o Asaas', async () => {
+    const { service, asaasClient } = build();
+
+    // @ts-expect-error: FAMILY nao passa na validacao do DTO; o guard de sellable e a defesa do service.
+    await expect(service.checkout('user-1', { plan: 'FAMILY', interval: 'MONTHLY' })).rejects.toThrowError(
+      /nao esta disponivel para assinatura/,
+    );
+    expect(asaasClient.createCheckout).not.toHaveBeenCalled();
+  });
+
   it('rejeita quando ja existe Subscription ACTIVE (ASAAS) de plano igual', async () => {
     const { service, prisma, asaasClient } = build();
     prisma.subscription.findMany.mockResolvedValue([

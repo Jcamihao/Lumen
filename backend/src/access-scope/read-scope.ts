@@ -4,7 +4,7 @@ export type ReadScope = (typeof READ_SCOPES)[number];
 
 /**
  * Visao de quem le: grupo do qual ele e pagador ou membro ativo, e os usuarios
- * cujo item compartilhado pode aparecer (com plano SHARED ativo). Sem grupo: groupOwnerId nulo.
+ * cujo item compartilhado pode aparecer (com plano de grupo ativo). Sem grupo: groupOwnerId nulo.
  */
 export interface AccessView {
   groupOwnerId: string | null;

@@ -2,9 +2,20 @@ import { ConflictException, ForbiddenException, NotFoundException } from '@nestj
 import { createHash } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { GroupService } from './group.service';
+import * as catalog from './plans.catalog';
 
 const NOW = new Date('2026-11-24T12:00:00.000Z');
 const DAY = 24 * 60 * 60 * 1000;
+
+/** Catalogo de teste (item 13): SHARED com 2 vagas e FAMILY com 4; o resto segue o catalogo real. */
+const VAGAS_DO_TESTE: Partial<Record<catalog.PlanId, number>> = { SHARED: 2, FAMILY: 4 };
+function usaVagasDeTeste(): void {
+  const catalogoReal = catalog.getPlan;
+  jest.spyOn(catalog, 'getPlan').mockImplementation((id, env) => ({
+    ...catalogoReal(id, env),
+    seats: VAGAS_DO_TESTE[id] ?? catalogoReal(id, env).seats,
+  }));
+}
 
 type Row = Record<string, any>;
 
@@ -15,6 +26,7 @@ function matches(row: Row, where: Row): boolean {
     if (cond === null) return value === null || value === undefined;
     if (typeof cond === 'object' && cond instanceof Date) return value?.getTime() === cond.getTime();
     if (typeof cond === 'object' && cond !== null) {
+      if ('in' in cond) return cond.in.includes(value);
       if ('gt' in cond) return new Date(value).getTime() > new Date(cond.gt).getTime();
       return false;
     }
@@ -203,6 +215,8 @@ describe('GroupService (contrato 11, 11a)', () => {
     jest.useFakeTimers().setSystemTime(NOW);
   });
   afterEach(() => jest.useRealTimers());
+  beforeEach(usaVagasDeTeste);
+  afterEach(() => jest.restoreAllMocks());
 
   const activeMember = (db: any, ownerUserId: string, memberUserId: string) => ({
     id: nextId('member'),
@@ -284,13 +298,19 @@ describe('GroupService (contrato 11, 11a)', () => {
       db.state.memberships.push(activeMember(db, 'user-a', 'user-b'));
 
       const view = await service.getGroup('user-a');
-      expect(view).toMatchObject({ role: 'owner', planActive: false, members: [{ email: 'bruno@exemplo.com' }] });
+      expect(view).toMatchObject({ role: 'owner', planActive: false, seats: 2, members: [{ email: 'bruno@exemplo.com' }] });
     });
 
     it('pagador novo sem membros nem convites: owner com listas vazias', async () => {
       const { service } = build();
       const view = await service.getGroup('user-a');
       expect(view).toMatchObject({ role: 'owner', planActive: true, members: [], invites: [], seats: 2 });
+    });
+
+    it('pagador so com FAMILY ativo (item 13) ve o grupo com 4 vagas', async () => {
+      const { db, service } = build();
+      db.state.subs = [sharedSub('user-a', { plan: 'FAMILY' })];
+      await expect(service.getGroup('user-a')).resolves.toMatchObject({ role: 'owner', planActive: true, seats: 4 });
     });
 
     it('sem membros, sem convites pendentes e sem plano ativo: 404', async () => {
@@ -326,6 +346,12 @@ describe('GroupService (contrato 11, 11a)', () => {
       db.state.subs = [sharedSub('user-a', { status: 'EXPIRED', currentPeriodEnd: new Date(NOW.getTime() - DAY) })];
       await expect(service.createInvite('user-a', { email: 'x@y.com' })).rejects.toBeInstanceOf(ForbiddenException);
       await expect(service.createInvite('user-c', { email: 'x@y.com' })).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('pagador so com FAMILY ativo (item 13) convida', async () => {
+      const { db, service } = build();
+      db.state.subs = [sharedSub('user-a', { plan: 'FAMILY' })];
+      await expect(service.createInvite('user-a', { email: 'x@y.com' })).resolves.toBeDefined();
     });
 
     it('decimo primeiro convite passa do teto de 10 pendentes; revogado libera vaga', async () => {
@@ -443,13 +469,75 @@ describe('GroupService (contrato 11, 11a)', () => {
       expect(row.acceptedAt).toBeNull();
     });
 
-    it('lugar ocupado (seats=2 => 1 membro): aceite extra ouve 409 (D2)', async () => {
-      const { db, service } = build();
-      db.state.memberships.push(activeMember(db, 'user-a', 'user-b'));
-      const { token } = pendingInvite(db, 'user-a', 'dani@exemplo.com');
+      describe('vagas do grupo pelo catalogo (item 13): SHARED 2 vagas, FAMILY 4 (teste)', () => {
+        const fillUpTo = (db: any, memberIds: string[]) =>
+          memberIds.forEach((id) => db.state.memberships.push(activeMember(db, 'user-a', id)));
+        const eva = (db: any) =>
+          db.state.users.push({ id: 'user-e', email: 'eva@exemplo.com', name: 'Eva' });
+        const ativos = (db: any) => db.state.memberships.filter((m: Row) => m.leftAt === null);
 
-      await expect(service.acceptInvite('user-d', token)).rejects.toBeInstanceOf(ConflictException);
-      expect(db.state.memberships.filter((m: Row) => m.leftAt === null)).toHaveLength(1);
+        it('Compartilhado (2 vagas): 2o membro ouve 409 e o convite fica livre', async () => {
+          const { db, service } = build();
+          const primeiro = pendingInvite(db, 'user-a', 'carla@exemplo.com');
+          await service.acceptInvite('user-c', primeiro.token);
+
+          const segundo = pendingInvite(db, 'user-a', 'dani@exemplo.com');
+          await expect(service.acceptInvite('user-d', segundo.token)).rejects.toBeInstanceOf(ConflictException);
+          expect(segundo.row.acceptedAt).toBeNull();
+          expect(ativos(db)).toHaveLength(1);
+        });
+
+        it('Família (4 vagas): aceita ate 3 membros alem do pagador; o 4o ouve 409', async () => {
+          const { db, service } = build();
+          db.state.subs = [sharedSub('user-a', { plan: 'FAMILY' })];
+          fillUpTo(db, ['user-b']);
+          const terceiro = pendingInvite(db, 'user-a', 'carla@exemplo.com');
+          await service.acceptInvite('user-c', terceiro.token);
+          const quarto = pendingInvite(db, 'user-a', 'dani@exemplo.com');
+          await service.acceptInvite('user-d', quarto.token);
+          expect(ativos(db)).toHaveLength(3);
+
+          eva(db);
+          const quinto = pendingInvite(db, 'user-a', 'eva@exemplo.com');
+          await expect(service.acceptInvite('user-e', quinto.token)).rejects.toBeInstanceOf(ConflictException);
+          expect(quinto.row.acceptedAt).toBeNull();
+        });
+
+        it('SHARED vencido + FAMILY ativo: aceita ate 3 membros alem do pagador', async () => {
+          const { db, service } = build();
+          db.state.subs = [
+            sharedSub('user-a', { status: 'EXPIRED', currentPeriodEnd: new Date(NOW.getTime() - 10 * DAY) }),
+            sharedSub('user-a', { plan: 'FAMILY' }),
+          ];
+          fillUpTo(db, ['user-b', 'user-c']);
+          const quarto = pendingInvite(db, 'user-a', 'dani@exemplo.com');
+          await service.acceptInvite('user-d', quarto.token);
+          expect(ativos(db)).toHaveLength(3);
+
+          eva(db);
+          const quinto = pendingInvite(db, 'user-a', 'eva@exemplo.com');
+          await expect(service.acceptInvite('user-e', quinto.token)).rejects.toBeInstanceOf(ConflictException);
+        });
+
+        it('SHARED e FAMILY ativos ao mesmo tempo: usa o maior (4), nao o primeiro (2)', async () => {
+          const { db, service } = build();
+          db.state.subs.push(sharedSub('user-a', { plan: 'FAMILY' }));
+          fillUpTo(db, ['user-b', 'user-c']);
+          const quarto = pendingInvite(db, 'user-a', 'dani@exemplo.com');
+          await service.acceptInvite('user-d', quarto.token);
+          expect(ativos(db)).toHaveLength(3);
+
+          eva(db);
+          const quinto = pendingInvite(db, 'user-a', 'eva@exemplo.com');
+          await expect(service.acceptInvite('user-e', quinto.token)).rejects.toBeInstanceOf(ConflictException);
+        });
+
+
+      it('pagador de Individual ativo nao gerencia grupo (403)', async () => {
+        const { db, service } = build();
+        db.state.subs = [sharedSub('user-z', { plan: 'INDIVIDUAL' })];
+        await expect(service.createInvite('user-z', { email: 'eva@exemplo.com' } as any)).rejects.toBeInstanceOf(ForbiddenException);
+      });
     });
 
     it('entrar sai do grupo anterior automaticamente (D5)', async () => {

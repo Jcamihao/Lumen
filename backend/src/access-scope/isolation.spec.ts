@@ -433,6 +433,17 @@ describe('compartilhamento isolado: A e B no grupo, C em outro grupo, D sem grup
     expect(await ctx.transactions.list('user-a', { scope: 'shared' } as any)).toEqual([]);
   });
 
+  it('plano FAMILY do pagador (item 13) tambem e grupo: membro ve o item compartilhado', async () => {
+    const ctx = setup();
+    ctx.state.subs.find((s) => s.ownerUserId === 'user-a')!.plan = 'FAMILY';
+    const b1 = await createTx(ctx, 'user-b', 'de B');
+    await ctx.transactions.setSharing('user-b', b1.id, true);
+
+    const visiveis = await ctx.transactions.list('user-a', { scope: 'shared' } as any);
+    expect(visiveis.map((t: { id: string }) => t.id)).toContain(b1.id);
+  });
+
+
   it('quem nao esta mais no grupo nao ve item marcado com o grupo (autor fora do grupo)', async () => {
     const ctx = setup();
     const c1 = await createTx(ctx, 'user-c', 'de C');

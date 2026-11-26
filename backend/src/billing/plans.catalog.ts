@@ -1,4 +1,5 @@
-export type PlanId = 'FREE' | 'INDIVIDUAL' | 'SHARED';
+export type PlanId = 'FREE' | 'INDIVIDUAL' | 'SHARED' | 'FAMILY';
+
 export type LimitedResource =
   | 'goals'
   | 'envelopes'
@@ -18,16 +19,24 @@ export interface PlanDefinition {
   prices: { MONTHLY: number; YEARLY: number } | null;
 }
 
+/** Planos de grupo: o pagador divide o plano com outras pessoas (item 13). */
+export const GROUP_PLANS = ['SHARED', 'FAMILY'] as const;
+
+export function isGroupPlan(id: PlanId): id is (typeof GROUP_PLANS)[number] {
+  return GROUP_PLANS.some((groupPlan) => groupPlan === id);
+}
+
 export const PLAN_RANK: Record<PlanId, number> = {
   FREE: 0,
   INDIVIDUAL: 1,
   SHARED: 2,
+  FAMILY: 3,
 };
 
 /** Preço vindo da env `BILLING_PRICE_<PLANO>_<MONTHLY|YEARLY>`; inválido (não numérico ou <= 0) é ignorado. */
 function price(
   env: NodeJS.ProcessEnv,
-  plan: 'INDIVIDUAL' | 'SHARED',
+  plan: 'INDIVIDUAL' | 'SHARED' | 'FAMILY',
   interval: 'MONTHLY' | 'YEARLY',
   fallback: number,
 ): number {
@@ -82,13 +91,25 @@ export function getCatalog(
       // D8 (dono, contrato 11): o interruptor do preco virou true no fechamento da 11a,
       // com o app de grupo pronto. Metade do preco e do pagamento, nao por pessoa.
       sellable: true,
-      // D2 (dono, 2026-11-24): 2 pessoas no lancamento; para evoluir ate 4 e trocar aqui.
-      seats: 2,
+      // D2 (dono, item 13, 2026-11-26): capacidade de 4 pessoas; o grupo usa de 2 a 4.
+      seats: 4,
       limits: unlimited(10),
       selahQuestionsPerMonth: 300,
       prices: {
         MONTHLY: price(env, 'SHARED', 'MONTHLY', 24.9),
         YEARLY: price(env, 'SHARED', 'YEARLY', 249),
+      },
+    },
+    FAMILY: {
+      id: 'FAMILY',
+      label: 'Família',
+      sellable: false,
+      seats: 4,
+      limits: unlimited(15),
+      selahQuestionsPerMonth: 600,
+      prices: {
+        MONTHLY: price(env, 'FAMILY', 'MONTHLY', 34.9),
+        YEARLY: price(env, 'FAMILY', 'YEARLY', 300),
       },
     },
   };

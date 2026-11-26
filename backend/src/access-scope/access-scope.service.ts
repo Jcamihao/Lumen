@@ -1,6 +1,7 @@
 import { ConflictException, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { EntitlementsService } from '../billing/entitlements.service';
+import { isGroupPlan } from '../billing/plans.catalog';
 import { PrismaService } from '../prisma/prisma.service';
 import { AccessView, buildScopeWhere, NO_ACCESS_VIEW, ReadScope, ScopeWhere } from './read-scope';
 import { firstNameOf } from './shared-view';
@@ -18,7 +19,7 @@ export interface SharableItem {
 /**
  * UNICO ponto de decisao de acesso a dado compartilhado (contrato 11b, secao 3). Nenhuma consulta
  * de leitura de item pode usar userId solto: as listagens e as escritas de parceiro passam por aqui.
- * Acesso so com membership ativa (ou pagador) E plano efetivo SHARED ativo, conferidos na hora.
+ * Acesso so com membership ativa (ou pagador) E plano efetivo de grupo (SHARED ou FAMILY) ativo, conferidos na hora.
  */
 @Injectable()
 export class AccessScopeService {
@@ -27,10 +28,10 @@ export class AccessScopeService {
     private readonly entitlements: EntitlementsService,
   ) {}
 
-  /** Quem le: grupo e membros cujos itens podem aparecer. Sem plano SHARED ativo, nada. */
+  /** Quem le: grupo e membros cujos itens podem aparecer. Sem plano de grupo ativo, nada. */
   async resolve(userId: string, db: Db = this.prisma): Promise<AccessView> {
     const plan = await this.entitlements.resolvePlan(userId);
-    if (plan !== 'SHARED') return NO_ACCESS_VIEW;
+    if (!isGroupPlan(plan)) return NO_ACCESS_VIEW;
 
     const membership = await db.groupMembership.findFirst({
       where: { memberUserId: userId, leftAt: null },
@@ -87,7 +88,7 @@ export class AccessScopeService {
   private async keepUsersWithSharedPlan(readerId: string, ids: string[]): Promise<string[]> {
     const checks = await Promise.all(
       ids.map(async (id) => {
-        const eligible = id === readerId || (await this.entitlements.resolvePlan(id)) === 'SHARED';
+        const eligible = id === readerId || isGroupPlan(await this.entitlements.resolvePlan(id));
         return eligible ? id : null;
       }),
     );

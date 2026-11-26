@@ -621,7 +621,7 @@ export type FeedbackSummary = {
   byArea: Array<{ area: string; count: number; averageRating: number | null }>;
 };
 
-export type PlanId = 'FREE' | 'INDIVIDUAL' | 'SHARED';
+export type PlanId = 'FREE' | 'INDIVIDUAL' | 'SHARED' | 'FAMILY';
 
 export type LimitedResource =
   | 'goals'
@@ -705,7 +705,7 @@ export type GrantView = {
   id: string;
   email: string;
   name: string;
-  plan: 'INDIVIDUAL' | 'SHARED';
+  plan: 'INDIVIDUAL' | 'SHARED' | 'FAMILY';
   status: SubscriptionStatus;
   currentPeriodEnd: string | null;
   createdAt: string;
