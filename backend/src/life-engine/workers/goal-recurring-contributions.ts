@@ -1,8 +1,12 @@
-import { Goal, GoalStatus, NotificationType, Prisma, TransactionType } from "@prisma/client";
+import { GoalStatus, NotificationType, Prisma, TransactionType } from "@prisma/client";
+import { lockGoalRow } from "../../access-scope/lock";
 import { NotificationsService } from "../../notifications/notifications.service";
 import { PrismaService } from "../../prisma/prisma.service";
 import { localDayOfMonthFor } from "./local-time";
 import { workerLogger } from "./worker-logger";
+
+type Tx = Prisma.TransactionClient;
+type AppliedContribution = { goal: Prisma.GoalGetPayload<object>; amount: number; status: GoalStatus };
 
 function formatCurrency(amount: number, currency: string) {
   try {
@@ -40,39 +44,54 @@ export class GoalRecurringContributions {
       },
     });
 
-    for (const goal of dueGoals) {
-      await this.contribute(goal, userId, preferredCurrency);
+    let applied = 0;
+    for (const dueGoal of dueGoals) {
+      const contribution = await this.prisma.$transaction((tx) => this.applyLocked(tx, dueGoal.id, userId, day));
+      if (!contribution) continue;
+      applied += 1;
+      await this.notifyContribution(userId, contribution, preferredCurrency);
+      this.logger.log(
+        `goal_recurring_contribution goalId=${contribution.goal.id} userId=${userId} amount=${contribution.amount}`,
+      );
     }
 
-    return dueGoals.length;
+    return applied;
   }
 
-  private async contribute(goal: Goal, userId: string, preferredCurrency: string) {
+  // Trava e relê a meta: o saldo e o status podem ter mudado desde a busca (aporte manual concorrente).
+  private async applyLocked(
+    tx: Tx,
+    goalId: string,
+    userId: string,
+    day: number,
+  ): Promise<AppliedContribution | null> {
+    await lockGoalRow(tx, goalId);
+    const goal = await tx.goal.findUnique({ where: { id: goalId } });
+    if (!goal || !this.stillDue(goal, day)) return null;
+
     const amount = Number(goal.recurringAmount);
-    const nextCurrentAmount = Number(goal.currentAmount) + amount;
-    const nextStatus = this.nextStatus(goal, nextCurrentAmount);
+    const status = this.nextStatus(goal, Number(goal.currentAmount) + amount);
+    await this.persistContribution(tx, goal, userId, amount, status);
+    return { goal, amount, status };
+  }
 
-    await this.persistContribution(goal, userId, amount, nextCurrentAmount, nextStatus);
-    await this.notifyContribution(userId, goal, amount, nextStatus, preferredCurrency);
-
-    this.logger.log(
-      `goal_recurring_contribution goalId=${goal.id} userId=${userId} amount=${amount}`,
-    );
+  private stillDue(goal: Prisma.GoalGetPayload<object>, day: number) {
+    return goal.status === GoalStatus.ACTIVE && goal.recurringAmount !== null && goal.recurringDay === day;
   }
 
   private async persistContribution(
-    goal: Goal,
+    tx: Tx,
+    goal: Prisma.GoalGetPayload<object>,
     userId: string,
     amount: number,
-    nextCurrentAmount: number,
-    nextStatus: GoalStatus,
+    status: GoalStatus,
   ) {
-    await this.prisma.goal.update({
+    await tx.goal.update({
       where: { id: goal.id },
-      data: { currentAmount: new Prisma.Decimal(nextCurrentAmount), status: nextStatus },
+      data: { currentAmount: new Prisma.Decimal(Number(goal.currentAmount) + amount), status },
     });
 
-    await this.prisma.transaction.create({
+    await tx.transaction.create({
       data: {
         userId,
         type: TransactionType.TRANSFER,
@@ -85,20 +104,13 @@ export class GoalRecurringContributions {
   }
 
   // Meta sem alvo (cofrinho sem proposito) nunca vira ACHIEVED sozinha.
-  private nextStatus(goal: Goal, nextCurrentAmount: number): GoalStatus {
-    const reachesTarget =
-      goal.targetAmount !== null && nextCurrentAmount >= Number(goal.targetAmount);
+  private nextStatus(goal: Prisma.GoalGetPayload<object>, nextCurrentAmount: number): GoalStatus {
+    const reachesTarget = goal.targetAmount !== null && nextCurrentAmount >= Number(goal.targetAmount);
 
     return reachesTarget ? GoalStatus.ACHIEVED : goal.status;
   }
 
-  private async notifyContribution(
-    userId: string,
-    goal: Goal,
-    amount: number,
-    status: GoalStatus,
-    currency: string,
-  ) {
+  private async notifyContribution(userId: string, { goal, amount, status }: AppliedContribution, currency: string) {
     const formattedAmount = formatCurrency(amount, currency);
     const achieved = status === GoalStatus.ACHIEVED;
 

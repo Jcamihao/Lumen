@@ -74,10 +74,10 @@ function build(enforced = true) {
 
 describe('BillingService', () => {
   describe('getPlans', () => {
-    it('devolve os 3 planos e enabled conforme o config', () => {
+    it('devolve os 4 planos e enabled conforme o config', () => {
       const on = build(true).service.getPlans();
       expect(on.enabled).toBe(true);
-      expect(on.plans.map((p) => p.id)).toEqual(['FREE', 'INDIVIDUAL', 'SHARED']);
+      expect(on.plans.map((p) => p.id)).toEqual(['FREE', 'INDIVIDUAL', 'SHARED', 'FAMILY']);
       expect(on.plans[1]).toMatchObject({
         label: 'Individual',
         sellable: true,

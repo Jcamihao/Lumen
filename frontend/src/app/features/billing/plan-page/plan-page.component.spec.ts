@@ -423,6 +423,49 @@ describe('PlanPageComponent', () => {
     expect(toast.error).toHaveBeenCalledWith('Este convite de grupo é inválido ou expirou.');
   });
 
+  it('com plano Família concedido, mostra o rotulo "Família" e a concessão', () => {
+    billing.enabledSignal.set(true);
+    billing.meSignal.set(
+      baseMe({
+        plan: 'FAMILY',
+        status: 'ACTIVE',
+        source: 'GRANT',
+        usage: usageFor(
+          { goals: null, envelopes: null, recurringTransactions: null, installmentPurchases: null, creditCards: null },
+          { goals: 5 },
+        ),
+      }),
+    );
+
+    create();
+
+    expect(text()).toContain('Plano Família — concedido pelo Lumen');
+  });
+
+  it('membro de grupo FAMILY ve o primeiro nome do pagador e nenhum controle de convite', () => {
+    billing.enabledSignal.set(true);
+    billing.meSignal.set(baseMe({ plan: 'FAMILY', group: { role: 'member', ownerFirstName: 'Ana' } }));
+    billing.groupViewSignal.set(memberView);
+
+    create();
+
+    expect(text()).toContain('Plano Família de Ana');
+    expect(text()).toContain('Você usa o plano de Ana');
+    expect(findButton('Convidar')).toBeUndefined();
+    expect(findButton('Remover')).toBeUndefined();
+  });
+
+  it('plano Grátis nunca oferece FAMILY como botão de assinar', () => {
+    billing.enabledSignal.set(true);
+    billing.meSignal.set(meFree());
+
+    create();
+
+    const buttonLabels = Array.from(root().querySelectorAll('button')).map((b) => b.textContent ?? '');
+    expect(buttonLabels.some((label) => label.includes('Família'))).toBeFalse();
+    expect(findButton('Assinar mensal')).toBeTruthy();
+  });
+
   it('sem grupo (GET /billing/group 404), nenhum bloco de membros aparece', () => {
     billing.enabledSignal.set(true);
     billing.meSignal.set({ ...meSharedMember(), group: null });

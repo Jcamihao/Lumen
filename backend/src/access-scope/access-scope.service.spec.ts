@@ -70,6 +70,12 @@ describe('AccessScopeService.resolve (quem le, com membership e plano conferidos
     expect(await access.resolve('user-a')).toEqual({ groupOwnerId: 'user-a', memberIds: ['user-a'] });
   });
 
+  it('pagador com FAMILY ativo (item 13) tambem tem grupo: ele mesmo', async () => {
+    const { access, state } = build();
+    state.subs.push(sub('user-a', { plan: 'FAMILY' }));
+    expect(await access.resolve('user-a')).toEqual({ groupOwnerId: 'user-a', memberIds: ['user-a'] });
+  });
+
   it('membro ativo ve o grupo do pagador e os outros membros ativos', async () => {
     const { access, state } = build();
     state.subs.push(sub('user-a'));
@@ -121,6 +127,46 @@ describe('AccessScopeService.resolve (quem le, com membership e plano conferidos
     const { access, state } = build();
     state.subs.push(sub('user-a', { source: 'GRANT', status: 'ACTIVE', currentPeriodEnd: new Date(NOW.getTime() - 1) }));
     expect(await access.resolve('user-a')).toEqual(NO_ACCESS_VIEW);
+  });
+});
+
+describe('AccessScopeService.resolveFamily (metas compartilhadas: so FAMILY)', () => {
+  it('pagador so com SHARED nao tem visao FAMILY', async () => {
+    const { access, state } = build();
+    state.subs.push(sub('user-a'));
+    expect(await access.resolveFamily('user-a')).toEqual(NO_ACCESS_VIEW);
+  });
+
+  it('pagador FAMILY sem membros: grupo e ele mesmo', async () => {
+    const { access, state } = build();
+    state.subs.push(sub('user-a', { plan: 'FAMILY' }));
+    expect(await access.resolveFamily('user-a')).toEqual({ groupOwnerId: 'user-a', memberIds: ['user-a'] });
+  });
+
+  it('membro de grupo FAMILY ve o grupo e os outros membros ativos', async () => {
+    const { access, state } = build();
+    state.subs.push(sub('user-a', { plan: 'FAMILY' }));
+    member(state, 'user-a', 'user-b');
+    member(state, 'user-a', 'user-c');
+    const view = await access.resolveFamily('user-b');
+    expect({ ...view, memberIds: [...view.memberIds].sort() }).toEqual({
+      groupOwnerId: 'user-a',
+      memberIds: ['user-a', 'user-b', 'user-c'],
+    });
+  });
+
+  it('grupo com pagador SHARED nao e familia: membro sem visao FAMILY', async () => {
+    const { access, state } = build();
+    state.subs.push(sub('user-a', { plan: 'SHARED' }));
+    member(state, 'user-a', 'user-b');
+    expect(await access.resolveFamily('user-b')).toEqual(NO_ACCESS_VIEW);
+  });
+
+  it('membro com plano proprio FAMILY num grupo SHARED: so ele conta como familia', async () => {
+    const { access, state } = build();
+    state.subs.push(sub('user-a', { plan: 'SHARED' }), sub('user-b', { plan: 'FAMILY' }));
+    member(state, 'user-a', 'user-b');
+    expect(await access.resolveFamily('user-b')).toEqual({ groupOwnerId: 'user-a', memberIds: ['user-b'] });
   });
 });
 

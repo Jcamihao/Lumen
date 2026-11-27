@@ -18,6 +18,7 @@ import {
   ForecastAccuracy,
   Goal,
   GoalContribution,
+  GoalSharePerson,
   ImportJobHistoryEntry,
   ImportPreview,
   Insight,
@@ -331,6 +332,17 @@ export class LifeApiService {
     );
   }
 
+  listGoalShareCandidates() {
+    return this.http.get<GoalSharePerson[]>(`${environment.apiBaseUrl}/goals/share-candidates`);
+  }
+
+  setGoalSharing(goalId: string, memberUserIds: string[]) {
+    return this.http.put<{ sharedWith: GoalSharePerson[] }>(
+      `${environment.apiBaseUrl}/goals/${goalId}/sharing`,
+      { memberUserIds },
+    );
+  }
+
   askAssistant(
     question: string,
     options?: {
@@ -515,6 +527,17 @@ export class LifeApiService {
 
   deleteEnvelope(id: string) {
     return this.http.delete<{ success: boolean }>(`${environment.apiBaseUrl}/envelopes/${id}`);
+  }
+
+  listEnvelopeShareCandidates() {
+    return this.http.get<GoalSharePerson[]>(`${environment.apiBaseUrl}/envelopes/share-candidates`);
+  }
+
+  setEnvelopeSharing(id: string, memberUserIds: string[]) {
+    return this.http.put<{ sharedWith: GoalSharePerson[] }>(
+      `${environment.apiBaseUrl}/envelopes/${id}/sharing`,
+      { memberUserIds },
+    );
   }
 
   getCurrentCreditCycle() {

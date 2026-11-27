@@ -41,7 +41,9 @@ export type DraftKind =
   | 'RECURRING_CHANGE'
   | 'INSTALLMENT_CHANGE'
   | 'CARD_RENAME'
-  | 'CARD_CREATE';
+  | 'CARD_CREATE'
+  | 'TASK'
+  | 'TASK_CHANGE';
 
 export type PendingField =
   | 'amount'
@@ -55,6 +57,7 @@ export type PendingField =
   | 'firstDueDate'
   | 'transaction'
   | 'targetChoice'
+  | 'taskChoice'
   | 'change'
   | 'card'
   | 'closingDay';
@@ -83,8 +86,8 @@ export interface DraftView {
   date: string | null;
   paymentMethod: ConversationPaymentMethod | null;
   pendingField: PendingField | null;
-  /** No rascunho de editar/apagar lançamento: 'DELETE' muda o botão para "Apagar de vez". No de limite: 'CLEAR' pede "Limpar de vez" (8d). */
-  changeAction?: 'EDIT' | 'DELETE' | 'CLEAR';
+  /** No rascunho de editar/apagar lançamento: 'DELETE' muda o botão para "Apagar de vez". No de limite: 'CLEAR' pede "Limpar de vez" (8d). Em tarefa: 'COMPLETE' (12.2) confirma normal. */
+  changeAction?: 'EDIT' | 'DELETE' | 'CLEAR' | 'COMPLETE';
 }
 
 /** Dados numéricos para a tela (centavos). Presentes em INFO e DONE. */
@@ -113,6 +116,8 @@ export interface ReplyData {
   /** Em `envelopes`: total disponível das reservas ativas. */
   totalCents?: number;
   goalId?: string;
+  /** Em DONE de tarefa criada/alterada: id da tarefa (12.2). */
+  taskId?: string;
   envelopes?: Array<{ label: string; monthlyCents: number; availableCents: number; spentCents: number }>;
 }
 

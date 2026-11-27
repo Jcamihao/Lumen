@@ -20,7 +20,7 @@ export const eligibleUser = {
 };
 
 function prismaFake() {
-  return {
+  const fake: any = {
     reminder: {
       findUnique: jest.fn().mockResolvedValue(null),
       findMany: jest.fn().mockResolvedValue([]),
@@ -38,6 +38,24 @@ function prismaFake() {
     goal: { findMany: jest.fn().mockResolvedValue([]), update: jest.fn().mockResolvedValue({}) },
     transaction: { create: jest.fn().mockResolvedValue({}) },
   };
+  return withGoalTransaction(fake);
+}
+
+// O aporte recorrente de meta roda numa transacao que trava e rele a meta (item 13, fatia 2).
+function withGoalTransaction(fake: any) {
+  const tx = {
+    $queryRaw: jest.fn().mockResolvedValue([]),
+    goal: {
+      findUnique: jest.fn(async ({ where }: any) => {
+        const goals = (await fake.goal.findMany.mock.results[0]?.value) ?? [];
+        return goals.find((goal: any) => goal.id === where.id) ?? null;
+      }),
+      update: (args: unknown) => fake.goal.update(args),
+    },
+    transaction: { create: (args: unknown) => fake.transaction.create(args) },
+  };
+  fake.$transaction = jest.fn((work: (client: unknown) => Promise<unknown>) => work(tx));
+  return fake;
 }
 
 function domainFakes() {

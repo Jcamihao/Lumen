@@ -40,7 +40,11 @@ const PLAN_LABELS: Record<BillingMe['plan'], string> = {
   FREE: 'Grátis',
   INDIVIDUAL: 'Individual',
   SHARED: 'Compartilhado',
+  FAMILY: 'Família',
 };
+
+/** Planos de grupo: quem entra como membro ve o aviso de membro (contrato 1.6). */
+const GROUP_PLANS: BillingMe['plan'][] = ['SHARED', 'FAMILY'];
 
 @Component({
   selector: 'app-plan-page',
@@ -62,10 +66,11 @@ export class PlanPageComponent {
   protected readonly planTitle = computed(() => {
     const me = this.billing.me();
     if (!me) return '';
-    if (me.plan === 'SHARED' && me.group?.role === 'member') {
+    if (GROUP_PLANS.includes(me.plan) && me.group?.role === 'member') {
       // Membro ve so o primeiro nome do pagador (D10) — nada de cobranca alheia.
+      const name = `Plano ${PLAN_LABELS[me.plan]}`;
       const first = me.group.ownerFirstName;
-      return first ? `Plano Compartilhado de ${first}` : 'Plano Compartilhado';
+      return first ? `${name} de ${first}` : name;
     }
     const label = `Plano ${PLAN_LABELS[me.plan]}`;
     return me.source === 'GRANT' ? `${label} — concedido pelo Lumen` : label;

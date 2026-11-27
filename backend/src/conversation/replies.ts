@@ -83,6 +83,12 @@ export const REPLIES = {
     '• "coloquei 200 na minha caixinha"\n' +
     '• "criar meta viagem"\n' +
     '\n' +
+    '✅ Tarefas\n' +
+    '• "minhas tarefas"\n' +
+    '• "tarefas de hoje"\n' +
+    '• "criar tarefa pagar luz"\n' +
+    '• "concluir tarefa pagar luz"\n' +
+    '\n' +
     '💡 Dica: errou algo? Diga cancelar a qualquer momento.',
   importReceipt:
     'Para importar uma nota, abra Importações e envie a foto ou o PDF. ' +

@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, TransactionType } from '@prisma/client';
 import { AccessScopeService } from '../access-scope/access-scope.service';
-import { isRecordNotFound, lockUserRow } from '../access-scope/lock';
+import { isRecordNotFound, lockEnvelopeRow, lockUserRow } from '../access-scope/lock';
 import { ReadScope } from '../access-scope/read-scope';
 import { ownSharingFlags, SharingReceipt, toSharingReceipt, withoutSharingMark } from '../access-scope/shared-view';
 import { LifeEngineService } from '../life-engine/life-engine.service';
@@ -15,14 +15,18 @@ import {
   withCardGuard,
 } from '../credit-cards/card-link';
 import { cardScopeWhere } from '../credit-cycle/credit-cycle.util';
+import { findAccessibleEnvelope } from '../envelopes/envelope-access';
 import { CreateTransactionDto } from './dto/create-transaction.dto';
 import { ListTransactionsQueryDto } from './dto/list-transactions-query.dto';
 import { UpdateTransactionDto } from './dto/update-transaction.dto';
 import { toPartnerTransactionView } from './shared-transaction.view';
 
+/** Reserva na linha do lancamento: so o que o app mostra. userId, monthlyAmount e isActive do criador ficam de fora. */
+const ENVELOPE_SUMMARY_SELECT = { id: true, name: true, color: true, icon: true } as const;
+
 const INCLUDE_RELATIONS = {
   category: true,
-  envelope: true,
+  envelope: { select: ENVELOPE_SUMMARY_SELECT },
   card: { select: { name: true } },
 } as const;
 
@@ -104,43 +108,65 @@ export class TransactionsService {
   }
 
   async create(userId: string, dto: CreateTransactionDto) {
-    await this.validateRelationships(
-      userId,
-      dto.categoryId,
-      dto.linkedTaskId,
-      dto.linkedGoalId,
-      dto.type,
-      dto.envelopeId,
-    );
-
+    const write = (db: Prisma.TransactionClient | PrismaService) => this.insertTransaction(db, userId, dto);
     // Cartao so com CREDIT, do proprio usuario e nao arquivado; com cardId a escrita roda sob o lock do User.
-    const transaction = await withCardGuard(this.prisma, userId, typeof dto.cardId === 'string', async (db) => {
-      const link = await resolveCardForCreateShared(db, this.access, userId, dto.cardId, dto.paymentMethod, dto.type);
-      return db.transaction.create({
-        data: {
-          userId,
-          type: dto.type,
-          description: dto.description,
-          amount: new Prisma.Decimal(Math.abs(dto.amount)),
-          date: new Date(dto.date),
-          categoryId: dto.categoryId,
-          paymentMethod: dto.paymentMethod,
-          envelopeId: dto.envelopeId,
-          linkedTaskId: dto.linkedTaskId,
-          linkedGoalId: dto.linkedGoalId,
-          cardId: link?.cardId,
-          sharedGroupOwnerId: link?.sharedGroupOwnerId ?? undefined,
-        },
-        include: {
-          category: true,
-          envelope: true,
-          card: { select: { name: true } },
-        },
-      });
-    });
+    const transaction = dto.envelopeId
+      ? await this.withEnvelopeGuard(userId, dto.envelopeId, async (tx) => {
+          await this.validateRelationships(userId, dto.categoryId, dto.linkedTaskId, dto.linkedGoalId, dto.type, dto.envelopeId, tx);
+          return write(tx);
+        })
+      : await this.createUnlinked(userId, dto, write);
 
     await this.lifeEngineService.touchUserData(userId);
     return this.serializeOwn(transaction);
+  }
+
+  private async createUnlinked(
+    userId: string,
+    dto: CreateTransactionDto,
+    write: (db: Prisma.TransactionClient | PrismaService) => Promise<unknown>,
+  ) {
+    await this.validateRelationships(userId, dto.categoryId, dto.linkedTaskId, dto.linkedGoalId, dto.type, dto.envelopeId);
+    return withCardGuard(this.prisma, userId, typeof dto.cardId === 'string', write);
+  }
+
+  private async insertTransaction(db: Prisma.TransactionClient | PrismaService, userId: string, dto: CreateTransactionDto) {
+    const link = await resolveCardForCreateShared(db, this.access, userId, dto.cardId, dto.paymentMethod, dto.type);
+    return db.transaction.create({
+      data: {
+        userId,
+        type: dto.type,
+        description: dto.description,
+        amount: new Prisma.Decimal(Math.abs(dto.amount)),
+        date: new Date(dto.date),
+        categoryId: dto.categoryId,
+        paymentMethod: dto.paymentMethod,
+        envelopeId: dto.envelopeId,
+        linkedTaskId: dto.linkedTaskId,
+        linkedGoalId: dto.linkedGoalId,
+        cardId: link?.cardId,
+        sharedGroupOwnerId: link?.sharedGroupOwnerId ?? undefined,
+      },
+      include: {
+        category: true,
+        envelope: { select: ENVELOPE_SUMMARY_SELECT },
+        card: { select: { name: true } },
+      },
+    });
+  }
+
+  /**
+   * Lancamento ligado a reserva (propria ou compartilhada): trava a reserva e depois o usuario
+   * (mesma ordem do EnvelopesService e da saida de grupo), confere o acesso e grava na mesma transacao.
+   * A linha do User tambem e a trava de cartao (lockUserForCredit): edicao com envelopeId e cartao ou forma
+   * de pagamento de cartao ja pega as duas travas aqui.
+   */
+  private async withEnvelopeGuard<T>(userId: string, envelopeId: string, fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+    return this.prisma.$transaction(async (tx) => {
+      await lockEnvelopeRow(tx, envelopeId);
+      await lockUserRow(tx, userId);
+      return fn(tx);
+    });
   }
 
   /**
@@ -174,7 +200,9 @@ export class TransactionsService {
     };
 
     const transaction = await (
-      cardLock
+      typeof dto.envelopeId === 'string'
+        ? this.withEnvelopeGuard(userId, dto.envelopeId, body)
+        : cardLock
         ? withCardGuard(this.prisma, userId, true, body)
         : expectedUpdatedAt !== undefined
           ? this.prisma.$transaction(body)
@@ -206,13 +234,15 @@ export class TransactionsService {
   ) {
     // Relido sob o lock: a regra de cartao depende do estado atual gravado.
     const current = await this.findTransaction(db, userId, id);
+    // Mesmo id que ja esta gravado: nao revalida (a reserva pode ter saido do acesso sem o lancamento mudar).
+    const envelopeToCheck = typeof dto.envelopeId === 'string' && dto.envelopeId !== current.envelopeId ? dto.envelopeId : undefined;
     await this.validateRelationships(
       userId,
       dto.categoryId === null ? undefined : dto.categoryId,
       dto.linkedTaskId === null ? undefined : dto.linkedTaskId,
       dto.linkedGoalId === null ? undefined : dto.linkedGoalId,
       dto.type,
-      dto.envelopeId === null ? undefined : dto.envelopeId,
+      envelopeToCheck,
       db,
     );
     const cardPatch = await resolveCardForUpdateShared(db, this.access, userId, current, dto);
@@ -347,10 +377,8 @@ export class TransactionsService {
     }
 
     if (envelopeId) {
-      const envelope = await db.envelope.findFirst({
-        where: { id: envelopeId, userId },
-        select: { id: true },
-      });
+      // Reserva propria, ou compartilhada com quem gasta (EnvelopeShare + plano FAMILY), conferido no db recebido.
+      const envelope = await findAccessibleEnvelope(this.access, db, userId, envelopeId);
 
       if (!envelope) {
         throw new NotFoundException('Reserva vinculada nao encontrada.');

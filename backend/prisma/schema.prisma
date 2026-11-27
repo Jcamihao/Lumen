@@ -169,6 +169,8 @@ model User {
   creditCards                   CreditCard[]
   financeCategories             FinanceCategory[]
   goals                         Goal[]
+  goalShares                    GoalShare[]
+  envelopeShares                EnvelopeShare[]
   reminders                     Reminder[]
   insights                      Insight[]
   forecasts                     Forecast[]
@@ -302,8 +304,23 @@ model Goal {
   tasks           Task[]
   transactions    Transaction[]
   reminders       Reminder[]
+  shares          GoalShare[]
 
   @@index([userId, status])
+}
+
+// Meta compartilhada com membro do grupo Familia (item 13, fatia 2). Linha = o membro recebe a meta.
+// Plano caido deixa a linha dormente (a leitura exige FAMILY); saida de membro apaga a linha.
+model GoalShare {
+  id           String   @id @default(uuid())
+  goalId       String
+  memberUserId String
+  createdAt    DateTime @default(now())
+  goal         Goal     @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  member       User     @relation(fields: [memberUserId], references: [id], onDelete: Cascade)
+
+  @@unique([goalId, memberUserId])
+  @@index([memberUserId])
 }
 
 model Task {
@@ -464,6 +481,7 @@ model Envelope {
   updatedAt     DateTime        @updatedAt
   user          User            @relation(fields: [userId], references: [id], onDelete: Cascade)
   topUps        EnvelopeTopUp[]
+  shares        EnvelopeShare[]
   transactions  Transaction[]
 
   @@unique([userId, name])
@@ -484,6 +502,19 @@ model EnvelopeTopUp {
   envelope   Envelope @relation(fields: [envelopeId], references: [id], onDelete: Cascade)
 
   @@unique([envelopeId, month])
+}
+
+// Reserva compartilhada com uma pessoa do grupo FAMILY (item 13, fatia 3). Linha = o membro recebe a reserva.
+model EnvelopeShare {
+  id           String   @id @default(uuid())
+  envelopeId   String
+  memberUserId String
+  createdAt    DateTime @default(now())
+  envelope     Envelope @relation(fields: [envelopeId], references: [id], onDelete: Cascade)
+  member       User     @relation(fields: [memberUserId], references: [id], onDelete: Cascade)
+
+  @@unique([envelopeId, memberUserId])
+  @@index([memberUserId])
 }
 
 // Compra parcelada no credito. Reaproveita o mecanismo de gerar lancamentos
@@ -774,6 +805,7 @@ model AssistantTurn {
 enum BillingPlan {
   INDIVIDUAL
   SHARED
+  FAMILY
 }
 
 enum SubscriptionStatus {

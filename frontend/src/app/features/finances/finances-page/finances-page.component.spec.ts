@@ -57,9 +57,10 @@ describe('FinancesPageComponent - cartao no lancamento e filtro (9c-1b)', () => 
 
   beforeEach(() => {
     online.set(true);
-    api = jasmine.createSpyObj('LifeApiService', ['listTransactions', 'listEnvelopes', 'createTransaction', 'listCreditCards']);
+    api = jasmine.createSpyObj('LifeApiService', ['listTransactions', 'listEnvelopes', 'listEnvelopeShareCandidates', 'createTransaction', 'listCreditCards']);
     api.listTransactions.and.returnValue(of([]));
     api.listEnvelopes.and.returnValue(of([]));
+    api.listEnvelopeShareCandidates.and.returnValue(of([]));
     api.listCreditCards.and.returnValue(of([]));
     api.createTransaction.and.returnValue(of(transaction()));
 

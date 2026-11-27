@@ -134,6 +134,15 @@ describe('LandingPageComponent', () => {
     expect(text()).not.toContain('Compartilhado');
   });
 
+  it('plano FAMILY nao vendavel (sellable: false) nunca aparece na landing', () => {
+    const familyPlan: PublicPlan = { ...sharedPlan(), id: 'FAMILY', label: 'Família', sellable: false };
+    billing.setPlansResponse({ enabled: true, plans: [freePlan(), individualPlan(), familyPlan] });
+
+    create();
+
+    expect(text()).not.toContain('Família');
+  });
+
   it('SHARED vendavel (D8): a landing mostra o card Compartilhado com preco e a conta de pessoas', () => {
     billing.setPlansResponse({
       enabled: true,

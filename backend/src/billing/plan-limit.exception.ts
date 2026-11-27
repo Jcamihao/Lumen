@@ -16,6 +16,7 @@ const PLAN_LABEL: Record<PlanId, string> = {
   FREE: 'Grátis',
   INDIVIDUAL: 'Individual',
   SHARED: 'Compartilhado',
+  FAMILY: 'Família',
 };
 
 export class PlanLimitException extends ForbiddenException {

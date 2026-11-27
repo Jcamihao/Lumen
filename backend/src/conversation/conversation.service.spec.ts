@@ -250,6 +250,8 @@ describe('ConversationService', () => {
       assistant as unknown as Deps[10],
       { update: jest.fn() } as unknown as Deps[11],
       financeCategories as unknown as Deps[12],
+      // 12.2: tarefas não são exercitadas neste spec; o mock só fecha o construtor.
+      { create: jest.fn(), update: jest.fn(), remove: jest.fn() } as unknown as Deps[13],
     );
   });
 
@@ -1232,6 +1234,13 @@ describe('ConversationService', () => {
         expect(reply.text).toContain('• Reserva: R$ 500,00 guardados (sem alvo)');
       });
 
+      it('meta compartilhada por outra pessoa (plano Família) não entra na lista do bot', async () => {
+        goals.list = jest.fn(async () => [goal({ title: 'Minha', access: 'OWNER' }), goal({ title: 'Da Bia', access: 'SHARED' })]);
+        const reply = await ask('metas');
+        expect(reply.text).toContain('Minha');
+        expect(reply.text).not.toContain('Da Bia');
+      });
+
       it('aviso de metas fora da lista aparece mesmo sem nenhuma ativa', async () => {
         goals.list = jest.fn(async () => [goal({ status: 'PLANNED' }), goal({ status: 'ACHIEVED' })]);
         const reply = await ask('metas');
@@ -2115,6 +2124,15 @@ describe('ConversationService', () => {
         setGoals([goalRow({ title: 'Cofrinho X', targetAmount: null, currentAmount: 10 })]);
         expect(text(await service.handleMessage(msg('A', 'metas')))).toContain('• Cofrinho X');
         expect(goals.list).toHaveBeenCalledWith('A');
+      });
+
+      it('reservas compartilhadas comigo (access SHARED) ficam fora do bot, inclusive na contagem de pausadas', async () => {
+        envelopes.list = jest.fn(async () => [
+          envelope({ access: 'SHARED', name: 'Viagem da casa' }),
+          envelope({ access: 'SHARED', name: 'Pausada da casa', isActive: false }),
+        ]);
+        const reply = await service.handleMessage(msg('A', 'reservas'));
+        expect(text(reply)).toBe('Você ainda não tem reservas.');
       });
 
       it('reservas de A nunca aparecem para B', async () => {

@@ -1,4 +1,4 @@
-import { getCatalog, getPlan, PLAN_RANK } from './plans.catalog';
+import { getCatalog, getPlan, GROUP_PLANS, isGroupPlan, PLAN_RANK } from './plans.catalog';
 import { PlanLimitException } from './plan-limit.exception';
 
 describe('plans.catalog', () => {
@@ -35,11 +35,11 @@ describe('plans.catalog', () => {
     expect(p.prices).toEqual({ MONTHLY: 14.9, YEARLY: 149 });
   });
 
-  it('SHARED e 2 pessoas com 10 cartoes e vendavel desde a 11a-3 (D2/D7/D8)', () => {
+  it('SHARED tem 4 vagas com 10 cartoes e vendavel desde a 11a-3 (D2/D7/D8; item 13)', () => {
     const p = getCatalog({}).SHARED;
     expect(p.label).toBe('Compartilhado');
     expect(p.sellable).toBe(true);
-    expect(p.seats).toBe(2);
+    expect(p.seats).toBe(4);
     expect(p.limits).toEqual({
       goals: null,
       envelopes: null,
@@ -51,9 +51,35 @@ describe('plans.catalog', () => {
     expect(p.prices).toEqual({ MONTHLY: 24.9, YEARLY: 249 });
   });
 
-  it('PLAN_RANK ordena FREE < INDIVIDUAL < SHARED', () => {
+  it('FAMILY (item 13): 4 vagas, 15 cartoes, 600 perguntas, precos 34,90 e 300, nao vendavel', () => {
+    const p = getCatalog({}).FAMILY;
+    expect(p.id).toBe('FAMILY');
+    expect(p.label).toBe('Família');
+    expect(p.sellable).toBe(false);
+    expect(p.seats).toBe(4);
+    expect(p.limits).toEqual({
+      goals: null,
+      envelopes: null,
+      recurringTransactions: null,
+      installmentPurchases: null,
+      creditCards: 15,
+    });
+    expect(p.selahQuestionsPerMonth).toBe(600);
+    expect(p.prices).toEqual({ MONTHLY: 34.9, YEARLY: 300 });
+  });
+
+  it('PLAN_RANK ordena FREE < INDIVIDUAL < SHARED < FAMILY', () => {
     expect(PLAN_RANK.FREE).toBeLessThan(PLAN_RANK.INDIVIDUAL);
     expect(PLAN_RANK.INDIVIDUAL).toBeLessThan(PLAN_RANK.SHARED);
+    expect(PLAN_RANK.SHARED).toBeLessThan(PLAN_RANK.FAMILY);
+  });
+
+  it('isGroupPlan vale so para SHARED e FAMILY', () => {
+    expect(GROUP_PLANS).toEqual(['SHARED', 'FAMILY']);
+    expect(isGroupPlan('SHARED')).toBe(true);
+    expect(isGroupPlan('FAMILY')).toBe(true);
+    expect(isGroupPlan('INDIVIDUAL')).toBe(false);
+    expect(isGroupPlan('FREE')).toBe(false);
   });
 
   it('BILLING_PRICE_* sobrescreve o preco', () => {
@@ -63,6 +89,15 @@ describe('plans.catalog', () => {
     } as NodeJS.ProcessEnv;
     expect(getPlan('INDIVIDUAL', env).prices).toEqual({ MONTHLY: 19.9, YEARLY: 149 });
     expect(getPlan('SHARED', env).prices).toEqual({ MONTHLY: 24.9, YEARLY: 300 });
+  });
+
+  it('BILLING_PRICE_FAMILY_* sobrescreve o preco da Familia', () => {
+    const env = {
+      BILLING_PRICE_FAMILY_MONTHLY: '39.9',
+      BILLING_PRICE_FAMILY_YEARLY: '350',
+    } as NodeJS.ProcessEnv;
+    expect(getPlan('FAMILY', env).prices).toEqual({ MONTHLY: 39.9, YEARLY: 350 });
+    expect(getPlan('FAMILY', {} as NodeJS.ProcessEnv).prices).toEqual({ MONTHLY: 34.9, YEARLY: 300 });
   });
 
   it.each(['abc', '', '0', '-5', 'NaN', 'Infinity', '  '])('valor invalido "%s" e ignorado', (v) => {

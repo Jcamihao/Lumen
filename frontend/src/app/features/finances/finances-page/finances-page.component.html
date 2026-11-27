@@ -327,7 +327,7 @@
             <label for="transaction-envelope">Reserva (opcional)</label>
             <select id="transaction-envelope" formControlName="envelopeId">
               <option value="">Nenhum</option>
-              <option *ngFor="let envelope of envelopes()" [value]="envelope.id">{{ envelope.name }}</option>
+              <option *ngFor="let envelope of envelopes()" [value]="envelope.id">{{ envelopeLabel(envelope) }}</option>
             </select>
           </div>
         </div>
@@ -430,7 +430,7 @@
           (change)="filterEnvelopeId.set($any($event.target).value)"
         >
           <option value="">Qualquer reserva</option>
-          <option *ngFor="let envelope of envelopes()" [value]="envelope.id">{{ envelope.name }}</option>
+          <option *ngFor="let envelope of envelopes()" [value]="envelope.id">{{ envelopeLabel(envelope) }}</option>
         </select>
       </div>
 
