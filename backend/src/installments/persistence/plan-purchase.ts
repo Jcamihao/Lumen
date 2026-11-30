@@ -5,7 +5,7 @@ import { assertExpenseCategory } from './category-rule';
 import { planInstallmentSplit } from './plan';
 import { assertFirstDueAllowed, parseDateOnly } from './schedule';
 import { validateDescription, validateInstallmentsTotal, validateTotalAmount } from './input-rules';
-import { PurchaseSchedule } from './write-purchase';
+import { PurchaseSchedule } from './purchase-schedule';
 import { todayFor } from './user-today';
 
 /** Validação, plano e datas. Nada é gravado aqui. */

@@ -3,12 +3,7 @@ import { lockForCardLink, resolveCardForCreate } from '../../credit-cards/card-l
 import { PrismaService } from '../../prisma/prisma.service';
 import { InstallmentWriteUncertainError } from '../conversation-write.types';
 import { buildPurchaseRow } from './purchase-row';
-
-export type PurchaseSchedule = {
-  description: string;
-  installmentCents: number;
-  firstDue: Date;
-};
+import { PurchaseSchedule } from './purchase-schedule';
 
 /** Uma unica escrita em transacao: cartao sob o lock do User, depois o cadastro. */
 export async function writePurchase(

@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { CreateInstallmentPurchaseDto } from '../dto/create-installment-purchase.dto';
-import { PurchaseSchedule } from './write-purchase';
+import { PurchaseSchedule } from './purchase-schedule';
 
 export function buildPurchaseRow(
   userId: string,
