@@ -18,6 +18,7 @@ import {
 import { PurchaseSchedule, writePurchase } from './persistence/write-purchase';
 import { toInstallmentResponse } from './listing/installment-response';
 import { AfterCommitFlags, runAfterCommit } from './persistence/after-commit';
+import { buildConversationReceipt } from './conversation/conversation-receipt';
 
 /** Só o nome do erro vai para log: nunca mensagem, valor ou descrição. */
 function errorName(error: unknown) {
@@ -70,18 +71,7 @@ export class InstallmentsService {
     const created = await this.persist(userId, dto, rules);
     const flags = await this.afterCommit(userId, 'installment.conversation');
 
-    const totalCents = Math.round(Number(created.totalAmount) * 100);
-    const installmentCents = Math.round(Number(created.installmentAmount) * 100);
-    return {
-      id: created.id,
-      description: created.description,
-      totalCents,
-      installmentsTotal: created.installmentsTotal,
-      installmentCents,
-      lastInstallmentCents: totalCents - installmentCents * (created.installmentsTotal - 1),
-      firstDueDate: created.nextDueDate.toISOString().slice(0, 10),
-      ...flags,
-    };
+    return buildConversationReceipt(created, flags);
   }
 
   /** Núcleo compartilhado com a tela e o bot: uma única escrita em transação. */
