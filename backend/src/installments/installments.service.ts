@@ -17,6 +17,7 @@ import {
 } from './persistence/input-rules';
 import { PurchaseSchedule, writePurchase } from './persistence/write-purchase';
 import { toInstallmentResponse } from './listing/installment-response';
+import { AfterCommitFlags, runAfterCommit } from './persistence/after-commit';
 
 /** Só o nome do erro vai para log: nunca mensagem, valor ou descrição. */
 function errorName(error: unknown) {
@@ -122,27 +123,8 @@ export class InstallmentsService {
     return localToday(new Date(), user?.timezone ?? 'UTC');
   }
 
-  /**
-   * Materialização e atualização depois do cadastro. Cada etapa tem a sua falha; o cadastro nunca
-   * é desfeito aqui. Só nomes de erro vão para log.
-   */
-  private async afterCommit(userId: string, operation: string): Promise<{ materializationPending: boolean; refreshPending: boolean }> {
-    let materializationPending = false;
-    try {
-      // Se o vencimento da 1a parcela ja passou (ou e hoje), ela sai agora.
-      await this.materializer.materializeDue(userId);
-    } catch (error) {
-      materializationPending = true;
-      this.logger.warn({ operation: `${operation}.materialize`, errorName: errorName(error) });
-    }
-    let refreshPending = false;
-    try {
-      await this.lifeEngineService.touchUserData(userId);
-    } catch (error) {
-      refreshPending = true;
-      this.logger.warn({ operation: `${operation}.refresh`, errorName: errorName(error) });
-    }
-    return { materializationPending, refreshPending };
+  private afterCommit(userId: string, operation: string): Promise<AfterCommitFlags> {
+    return runAfterCommit({ materializer: this.materializer, lifeEngine: this.lifeEngineService, logger: this.logger }, userId, operation);
   }
 
   async remove(userId: string, id: string) {
