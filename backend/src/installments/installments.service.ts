@@ -16,28 +16,7 @@ import {
   validateTotalAmount,
 } from './persistence/input-rules';
 import { PurchaseSchedule, writePurchase } from './persistence/write-purchase';
-
-/** Decimal do Prisma vira string no JSON; o front espera numero, mais o progresso ja calculado. */
-export function toInstallmentResponse<T extends InstallmentPurchase & { card?: { name: string } | null }>(item: T) {
-  // card vira cardName (so acrescenta campo); o objeto nao vai para a resposta.
-  const { card, ...rest } = item;
-  const totalAmount = Number(item.totalAmount);
-  const installmentAmount = Number(item.installmentAmount);
-  const paidAmount =
-    item.installmentsGenerated >= item.installmentsTotal
-      ? totalAmount
-      : Math.round(installmentAmount * item.installmentsGenerated * 100) / 100;
-
-  return {
-    ...rest,
-    cardName: card?.name ?? null,
-    totalAmount,
-    installmentAmount,
-    paidAmount,
-    remainingAmount: Math.round((totalAmount - paidAmount) * 100) / 100,
-    remainingInstallments: Math.max(item.installmentsTotal - item.installmentsGenerated, 0),
-  };
-}
+import { toInstallmentResponse } from './listing/installment-response';
 
 /** Só o nome do erro vai para log: nunca mensagem, valor ou descrição. */
 function errorName(error: unknown) {
