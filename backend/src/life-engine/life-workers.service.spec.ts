@@ -1,114 +1,91 @@
-import { GoalStatus, Prisma } from '@prisma/client';
-import { LifeWorkersService } from './life-workers.service';
+import { FORECASTS_QUEUE, INSIGHTS_QUEUE, PULSE_SCAN_QUEUE, REMINDERS_QUEUE } from "./life-engine.service";
+import { buildDeps, buildService, NOW_MONDAY } from "./life-workers.test-helpers";
+import { captureLogs, registeredWorkers, resetWorkers, workerCtor } from "./life-workers.worker-helpers";
 
-const decimal = (value: number) => new Prisma.Decimal(value);
+jest.mock("bullmq", () => ({
+  Worker: jest.fn().mockImplementation((queue: string, processor: unknown, options: unknown) => ({
+    queue,
+    processor,
+    options,
+    close: jest.fn().mockResolvedValue(undefined),
+  })),
+}));
 
-const DUE_GOAL = {
-  id: 'goal-1',
-  title: 'Viagem',
-  userId: 'user-1',
-  status: GoalStatus.ACTIVE,
-  currentAmount: decimal(500),
-  targetAmount: decimal(1000),
-  recurringAmount: decimal(100),
-  recurringDay: 5,
-};
+describe("LifeWorkersService: registro e ciclo de vida", () => {
+  let restoreLogs: () => void = () => undefined;
 
-const build = (fresh: unknown) => {
-  const tx = {
-    $queryRaw: jest.fn().mockResolvedValue([]),
-    goal: {
-      findUnique: jest.fn().mockResolvedValue(fresh),
-      update: jest.fn().mockResolvedValue({}),
-    },
-    transaction: { create: jest.fn().mockResolvedValue({}) },
-  };
-  const prisma = {
-    goal: { findMany: jest.fn().mockResolvedValue([DUE_GOAL]) },
-    $transaction: jest.fn((work: (client: unknown) => Promise<unknown>) => work(tx)),
-  };
-  const notifications = { createNotification: jest.fn().mockResolvedValue(undefined) };
-  const unused = {} as any;
-  const service = new LifeWorkersService(
-    unused,
-    prisma as any,
-    unused,
-    unused,
-    notifications as any,
-    unused,
-    unused,
-    unused,
-    unused,
-    unused,
-    unused,
-    unused,
-    unused,
-  );
-  jest.spyOn(service as any, 'localDayOfMonthFor').mockReturnValue(5);
-  const run = () => (service as any).processRecurringGoalContributions('user-1', 'UTC', 'BRL');
-  return { run, prisma, tx, notifications };
-};
-
-describe('LifeWorkersService: aporte automatico da meta', () => {
-  it('trava a meta e so depois le o saldo atual', async () => {
-    const { run, tx } = build({ ...DUE_GOAL });
-    const order: string[] = [];
-    tx.$queryRaw.mockImplementation(async () => order.push('lock'));
-    tx.goal.findUnique.mockImplementation(async () => {
-      order.push('read');
-      return { ...DUE_GOAL };
-    });
-
-    await run();
-
-    expect(order).toEqual(['lock', 'read']);
+  beforeEach(() => {
+    jest.useFakeTimers().setSystemTime(NOW_MONDAY);
+    resetWorkers();
   });
 
-  it('calcula o aporte sobre o saldo travado, nao o da busca (aporte manual concorrente nao se perde)', async () => {
-    const { run, tx } = build({ ...DUE_GOAL, currentAmount: decimal(700) });
-
-    await run();
-
-    expect(Number(tx.goal.update.mock.calls[0][0].data.currentAmount)).toBe(800);
-    expect(Number(tx.transaction.create.mock.calls[0][0].data.amount)).toBe(100);
+  afterEach(() => {
+    restoreLogs();
+    jest.useRealTimers();
   });
 
-  it('marca concluida pelo saldo travado quando o aporte atinge o alvo', async () => {
-    const { run, tx } = build({ ...DUE_GOAL, currentAmount: decimal(950) });
+  it("sem Redis nao registra workers nem agenda o pulso", async () => {
+    const { service, deps } = buildService();
+    deps.cacheQueue.isReady.mockReturnValue(false);
+    const { logs, restore } = captureLogs();
+    restoreLogs = restore;
 
-    await run();
+    await service.onModuleInit();
 
-    expect(tx.goal.update.mock.calls[0][0].data.status).toBe(GoalStatus.ACHIEVED);
+    expect(workerCtor()).not.toHaveBeenCalled();
+    expect(deps.lifeEngine.schedulePulseScan).not.toHaveBeenCalled();
+    expect(logs).toMatchSnapshot();
   });
 
-  it('meta pausada depois do lock: nao grava, nao notifica e nao conta', async () => {
-    const { run, tx, notifications, prisma } = build({ ...DUE_GOAL, status: GoalStatus.PAUSED });
+  it("registra os 4 workers na ordem, com a conexao Redis, depois do bootstrap e do agendamento", async () => {
+    const { service, deps } = buildService();
 
-    const applied = await run();
+    await service.onModuleInit();
 
-    expect(applied).toBe(0);
-    expect(tx.goal.update).not.toHaveBeenCalled();
-    expect(tx.transaction.create).not.toHaveBeenCalled();
-    expect(notifications.createNotification).not.toHaveBeenCalled();
-    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-  });
-
-  it('meta que perdeu a recorrencia ou o dia depois do lock: pula sem gravar', async () => {
-    const { run, tx } = build({ ...DUE_GOAL, recurringDay: 20 });
-
-    expect(await run()).toBe(0);
-    expect(tx.goal.update).not.toHaveBeenCalled();
-  });
-
-  it('aplicado com sucesso: conta 1 e notifica o dono', async () => {
-    const { run, notifications } = build({ ...DUE_GOAL });
-
-    expect(await run()).toBe(1);
-    expect(notifications.createNotification).toHaveBeenCalledWith(
-      'user-1',
-      expect.anything(),
-      'Aporte automático realizado',
-      expect.stringContaining('Viagem'),
+    expect(registeredWorkers().map(({ queue, options }) => ({ queue, options }))).toMatchSnapshot();
+    expect([REMINDERS_QUEUE, INSIGHTS_QUEUE, FORECASTS_QUEUE, PULSE_SCAN_QUEUE]).toEqual(
+      registeredWorkers().map((worker) => worker.queue),
     );
+    const bootstrapOrder = deps.prisma.reminder.findMany.mock.invocationCallOrder[0];
+    const scheduleOrder = deps.lifeEngine.schedulePulseScan.mock.invocationCallOrder[0];
+    const registerOrder = workerCtor().mock.invocationCallOrder[0];
+    expect(bootstrapOrder).toBeLessThan(scheduleOrder);
+    expect(scheduleOrder).toBeLessThan(registerOrder);
+  });
+
+  it("bootstrap reagenda lembretes pendentes e loga a contagem", async () => {
+    const { service, deps } = buildService();
+    const remindAt = new Date("2026-03-02T12:00:00.000Z");
+    deps.prisma.reminder.findMany.mockResolvedValue([{ id: "rem-1", remindAt }]);
+    const { logs, restore } = captureLogs();
+    restoreLogs = restore;
+
+    await service.onModuleInit();
+
+    expect(deps.prisma.reminder.findMany.mock.calls).toMatchSnapshot();
+    expect(deps.lifeEngine.scheduleReminder.mock.calls).toMatchSnapshot();
+    expect(logs).toMatchSnapshot();
+  });
+
+  it("falha no bootstrap e logada e nao impede o registro", async () => {
+    const { service, deps } = buildService();
+    deps.prisma.reminder.findMany.mockRejectedValue(new Error("db caiu"));
+    const { logs, restore } = captureLogs();
+    restoreLogs = restore;
+
+    await service.onModuleInit();
+
+    expect(logs).toMatchSnapshot();
+    expect(deps.lifeEngine.schedulePulseScan).toHaveBeenCalledTimes(1);
+    expect(registeredWorkers()).toHaveLength(4);
+  });
+
+  it("onModuleDestroy fecha todos os workers registrados", async () => {
+    const { service } = buildService();
+    await service.onModuleInit();
+
+    await service.onModuleDestroy();
+
+    expect(registeredWorkers().map((worker) => worker.close.mock.calls.length)).toEqual([1, 1, 1, 1]);
   });
 });
