@@ -1,0 +1,51 @@
+// Jest Snapshot v1, https://goo.gl/fbAQLP
+
+exports[`normalizeSelahReply (caracterização) payload completo: sanitiza e devolve o formato da resposta (snapshot) 1`] = `
+{
+  "actions": [],
+  "answer": "Seu saldo caiu 12%.",
+  "confidence": "high",
+  "continuity": {
+    "followUpPrompt": "Quer ver o mês?",
+    "historyCount": 0,
+    "memorySummary": null,
+    "nextQuestion": null,
+    "originModule": null,
+  },
+  "disclaimer": "Estimativa.",
+  "explainability": {
+    "confidenceReason": "Dados de 3 meses",
+    "evidence": [
+      "e1",
+      "e2",
+      "e3",
+      "e4",
+      "e5",
+    ],
+    "reasoning": [
+      "a",
+      "b",
+      "c",
+      "d",
+    ],
+  },
+  "focusArea": "Lazer",
+  "generatedAt": "2026-11-15T12:00:00.000Z",
+  "highlights": [
+    "Gasto com lazer",
+    "Conta de luz",
+    "Assinaturas",
+    "Mercado",
+    "Transporte",
+    "Viagem",
+  ],
+  "model": "selah-2",
+  "proactiveSignals": [],
+  "provider": "Selah Cloud",
+  "simulations": [],
+  "source": "selah_ia",
+  "suggestedActions": [
+    "Revisar assinaturas",
+  ],
+}
+`;
