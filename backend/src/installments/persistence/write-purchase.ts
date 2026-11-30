@@ -1,8 +1,8 @@
 import { CreateInstallmentPurchaseDto } from '../dto/create-installment-purchase.dto';
 import { lockForCardLink, resolveCardForCreate } from '../../credit-cards/card-link';
 import { PrismaService } from '../../prisma/prisma.service';
-import { Prisma } from '@prisma/client';
 import { InstallmentWriteUncertainError } from '../conversation-write.types';
+import { buildPurchaseRow } from './purchase-row';
 
 export type PurchaseSchedule = {
   description: string;
@@ -23,18 +23,7 @@ export async function writePurchase(
       await lockForCardLink(tx, userId, dto.cardId);
       const cardId = await resolveCardForCreate(tx, userId, dto.cardId, dto.paymentMethod);
       const row = await tx.installmentPurchase.create({
-        data: {
-          userId,
-          description: schedule.description,
-          totalAmount: new Prisma.Decimal(dto.totalAmount),
-          installmentAmount: new Prisma.Decimal(schedule.installmentCents / 100),
-          installmentsTotal: dto.installmentsTotal,
-          categoryId: dto.categoryId ?? null,
-          paymentMethod: dto.paymentMethod ?? null,
-          cardId,
-          anchorDay: schedule.firstDue.getUTCDate(),
-          nextDueDate: schedule.firstDue,
-        },
+        data: buildPurchaseRow(userId, dto, schedule, cardId),
       });
       callbackFinished = true;
       return row;
