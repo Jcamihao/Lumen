@@ -16,6 +16,7 @@ import {
   validateTotalAmount,
 } from './persistence/input-rules';
 import { PurchaseSchedule, writePurchase } from './persistence/write-purchase';
+import { assertExpenseCategory } from './persistence/category-rule';
 import { toInstallmentResponse } from './listing/installment-response';
 import { AfterCommitFlags, runAfterCommit } from './persistence/after-commit';
 import { buildConversationReceipt } from './conversation/conversation-receipt';
@@ -94,7 +95,7 @@ export class InstallmentsService {
     const description = validateDescription(dto.description);
     validateTotalAmount(dto.totalAmount);
     validateInstallmentsTotal(dto.installmentsTotal);
-    await this.validateCategory(userId, dto.categoryId);
+    await assertExpenseCategory(this.prisma, userId, dto.categoryId);
 
     const split = planInstallmentSplit(dto.totalAmount, dto.installmentsTotal);
     // Um único relógio para hoje e para as datas desta gravação.
@@ -137,23 +138,5 @@ export class InstallmentsService {
     }
 
     return item;
-  }
-
-  private async validateCategory(userId: string, categoryId: string | undefined) {
-    if (!categoryId) {
-      return;
-    }
-
-    const category = await this.prisma.financeCategory.findFirst({
-      where: { id: categoryId, userId },
-    });
-
-    if (!category) {
-      throw new NotFoundException('Categoria financeira invalida.');
-    }
-
-    if (category.type !== 'EXPENSE') {
-      throw new BadRequestException('Compra parcelada so aceita categoria de despesa.');
-    }
   }
 }
