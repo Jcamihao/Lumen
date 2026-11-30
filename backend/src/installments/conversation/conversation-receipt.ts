@@ -1,4 +1,4 @@
-import { InstallmentPurchase } from '@prisma/client';
+import { InstallmentPurchase, Prisma } from '@prisma/client';
 import { InstallmentWriteReceipt } from '../conversation-write.types';
 import { AfterCommitFlags } from '../persistence/after-commit';
 import { toYmd } from '../persistence/schedule';
@@ -22,6 +22,6 @@ export function buildConversationReceipt(
   };
 }
 
-function toCents(amount: Parameters<typeof Number>[0]) {
+function toCents(amount: Prisma.Decimal) {
   return Math.round(Number(amount) * 100);
 }
