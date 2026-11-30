@@ -1,31 +1,16 @@
-import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
-import { InstallmentPurchase } from '@prisma/client';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { EntitlementsService } from '../billing/entitlements.service';
 import { LifeEngineService } from '../life-engine/life-engine.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { localToday } from '../recurring-transactions/recurrence.util';
 import { ConversationWriteRules } from '../recurring-transactions/conversation-write.types';
 import { CreateInstallmentPurchaseDto } from './dto/create-installment-purchase.dto';
 import { InstallmentMaterializerService } from './installment-materializer.service';
 import { InstallmentWriteReceipt } from './conversation-write.types';
-import { planInstallmentSplit } from './persistence/plan';
-import { assertFirstDueAllowed, parseDateOnly } from './persistence/schedule';
-import {
-  validateDescription,
-  validateInstallmentsTotal,
-  validateTotalAmount,
-} from './persistence/input-rules';
-import { PurchaseSchedule, writePurchase } from './persistence/write-purchase';
-import { assertExpenseCategory } from './persistence/category-rule';
-import { todayFor } from './persistence/user-today';
+import { buildConversationReceipt } from './conversation/conversation-receipt';
 import { toInstallmentResponse } from './listing/installment-response';
 import { AfterCommitFlags, runAfterCommit } from './persistence/after-commit';
-import { buildConversationReceipt } from './conversation/conversation-receipt';
-
-/** Só o nome do erro vai para log: nunca mensagem, valor ou descrição. */
-function errorName(error: unknown) {
-  return error instanceof Error ? error.name : 'Unknown';
-}
+import { planPurchase } from './persistence/plan-purchase';
+import { writePurchase } from './persistence/write-purchase';
 
 @Injectable()
 export class InstallmentsService {
@@ -83,28 +68,8 @@ export class InstallmentsService {
     rules?: ConversationWriteRules,
   ) {
     await this.entitlements.assertCanCreate(userId, 'installmentPurchases');
-    const schedule = await this.planPurchase(userId, dto, rules);
+    const schedule = await planPurchase(this.prisma, userId, dto, rules);
     return writePurchase(this.prisma, userId, dto, schedule);
-  }
-
-  /** Validação, plano e datas. Nada é gravado aqui. */
-  private async planPurchase(
-    userId: string,
-    dto: CreateInstallmentPurchaseDto,
-    rules?: ConversationWriteRules,
-  ): Promise<PurchaseSchedule> {
-    const description = validateDescription(dto.description);
-    validateTotalAmount(dto.totalAmount);
-    validateInstallmentsTotal(dto.installmentsTotal);
-    await assertExpenseCategory(this.prisma, userId, dto.categoryId);
-
-    const split = planInstallmentSplit(dto.totalAmount, dto.installmentsTotal);
-    // Um único relógio para hoje e para as datas desta gravação.
-    const today = await todayFor(this.prisma, userId);
-    const firstDue = dto.firstDueDate ? parseDateOnly(dto.firstDueDate) : today;
-    assertFirstDueAllowed(firstDue, today, rules);
-
-    return { description, installmentCents: split.installmentCents, firstDue };
   }
 
   private afterCommit(userId: string, operation: string): Promise<AfterCommitFlags> {
