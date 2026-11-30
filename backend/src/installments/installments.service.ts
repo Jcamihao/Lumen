@@ -17,6 +17,7 @@ import {
 } from './persistence/input-rules';
 import { PurchaseSchedule, writePurchase } from './persistence/write-purchase';
 import { assertExpenseCategory } from './persistence/category-rule';
+import { todayFor } from './persistence/user-today';
 import { toInstallmentResponse } from './listing/installment-response';
 import { AfterCommitFlags, runAfterCommit } from './persistence/after-commit';
 import { buildConversationReceipt } from './conversation/conversation-receipt';
@@ -99,23 +100,19 @@ export class InstallmentsService {
 
     const split = planInstallmentSplit(dto.totalAmount, dto.installmentsTotal);
     // Um único relógio para hoje e para as datas desta gravação.
-    const today = await this.todayFor(userId);
+    const today = await todayFor(this.prisma, userId);
     const firstDue = dto.firstDueDate ? parseDateOnly(dto.firstDueDate) : today;
     assertFirstDueAllowed(firstDue, today, rules);
 
     return { description, installmentCents: split.installmentCents, firstDue };
   }
 
-  private async todayFor(userId: string) {
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-      select: { timezone: true },
-    });
-    return localToday(new Date(), user?.timezone ?? 'UTC');
-  }
-
   private afterCommit(userId: string, operation: string): Promise<AfterCommitFlags> {
-    return runAfterCommit({ materializer: this.materializer, lifeEngine: this.lifeEngineService, logger: this.logger }, userId, operation);
+    return runAfterCommit(
+      { materializer: this.materializer, lifeEngine: this.lifeEngineService, logger: this.logger },
+      userId,
+      operation,
+    );
   }
 
   async remove(userId: string, id: string) {
