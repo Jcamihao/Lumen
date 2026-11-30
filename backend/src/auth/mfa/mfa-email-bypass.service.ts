@@ -86,7 +86,14 @@ export class MfaEmailBypassService {
       throw new UnauthorizedException("Codigo de recuperacao invalido.");
     }
 
-    await this.prisma.authChallenge.update({ where: { id: challenge.id }, data: { completedAt: new Date() } });
+    // Consumo atomico: dois pedidos simultaneos com o mesmo codigo nao podem ambos emitir tokens.
+    const consumed = await this.prisma.authChallenge.updateMany({
+      where: { id: challenge.id, completedAt: null },
+      data: { completedAt: new Date() },
+    });
+    if (consumed.count === 0) {
+      throw new UnauthorizedException("O codigo de recuperacao expirou ou nao e mais valido.");
+    }
     await this.users.updateLastLogin(challenge.user.id);
     this.logger.log(`mfa_email_bypass_success userId=${challenge.user.id} challengeId=${challenge.id}`);
     return this.tokens.issueForUser(challenge.user, request);
