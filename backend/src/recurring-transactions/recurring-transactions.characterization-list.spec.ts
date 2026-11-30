@@ -9,6 +9,16 @@ describe('RecurringTransactionsService (caracterização: update tail, list, rem
   afterEach(() => jest.useRealTimers());
 
   describe('update (retomada)', () => {
+    it('retomar depois de vencimento clampado (30/09 de conta dia 31) volta ao dia 31 da ancora', async () => {
+      jest.setSystemTime(new Date('2026-12-15T12:00:00.000Z'));
+      const paused = stored({ anchorDay: 31, nextDueDate: utcDate(2026, 8, 30), isActive: false });
+      const { service, prisma } = build(paused);
+
+      await service.update('user-1', 'rec-1', { isActive: true } as any);
+
+      expect(prisma.recurringTransaction.update.mock.calls[0][0].data.nextDueDate).toEqual(utcDate(2026, 11, 31));
+    });
+
     it('retomar conta pausada de dia 31 clampa no último dia do mês (30/11)', async () => {
       const paused = stored({ anchorDay: 31, nextDueDate: utcDate(2026, 7, 31), isActive: false });
       const { service, prisma, materializer } = build(paused);
