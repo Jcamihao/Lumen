@@ -10,6 +10,7 @@ import { buildSubtaskRows } from './subtask-rows';
 import { buildNextOccurrence } from './recurrence/next-occurrence';
 import { isCompletingNow, habitStreakFields } from './update/completion';
 import { buildUpdateData } from './update/update-task.data';
+import { buildTaskListWhere } from './list/task-list-where';
 
 @Injectable()
 export class TasksService {
@@ -20,25 +21,7 @@ export class TasksService {
 
   async list(userId: string, query: ListTasksQueryDto) {
     const tasks = await this.prisma.task.findMany({
-      where: {
-        userId,
-        status: query.status,
-        priority: query.priority,
-        categoryId: query.categoryId,
-        title: query.search
-          ? {
-              contains: query.search,
-              mode: 'insensitive',
-            }
-          : undefined,
-        dueDate:
-          query.dueFrom || query.dueTo
-            ? {
-                gte: query.dueFrom ? new Date(query.dueFrom) : undefined,
-                lte: query.dueTo ? new Date(query.dueTo) : undefined,
-              }
-            : undefined,
-      },
+      where: buildTaskListWhere(userId, query),
       include: TASK_INCLUDE,
       orderBy: [{ dueDate: 'asc' }, { createdAt: 'desc' }],
     });
