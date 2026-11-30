@@ -1,22 +1,21 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { InstallmentPurchase, Prisma } from '@prisma/client';
+import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
+import { InstallmentPurchase } from '@prisma/client';
 import { EntitlementsService } from '../billing/entitlements.service';
 import { LifeEngineService } from '../life-engine/life-engine.service';
-import { lockForCardLink, resolveCardForCreate } from '../credit-cards/card-link';
 import { PrismaService } from '../prisma/prisma.service';
-import { localToday, utcDate } from '../recurring-transactions/recurrence.util';
+import { localToday } from '../recurring-transactions/recurrence.util';
 import { ConversationWriteRules } from '../recurring-transactions/conversation-write.types';
 import { CreateInstallmentPurchaseDto } from './dto/create-installment-purchase.dto';
 import { InstallmentMaterializerService } from './installment-materializer.service';
+import { InstallmentWriteReceipt } from './conversation-write.types';
+import { planInstallmentSplit } from './persistence/plan';
+import { assertFirstDueAllowed, parseDateOnly } from './persistence/schedule';
 import {
-  InstallmentFirstDueChangedError,
-  InstallmentWriteReceipt,
-  InstallmentWriteUncertainError,
-  splitInstallments,
-} from './conversation-write.types';
-
-const DESCRIPTION_MIN = 2;
-const DESCRIPTION_MAX = 120;
+  validateDescription,
+  validateInstallmentsTotal,
+  validateTotalAmount,
+} from './persistence/input-rules';
+import { PurchaseSchedule, writePurchase } from './persistence/write-purchase';
 
 /** Decimal do Prisma vira string no JSON; o front espera numero, mais o progresso ja calculado. */
 export function toInstallmentResponse<T extends InstallmentPurchase & { card?: { name: string } | null }>(item: T) {
@@ -38,17 +37,6 @@ export function toInstallmentResponse<T extends InstallmentPurchase & { card?: {
     remainingAmount: Math.round((totalAmount - paidAmount) * 100) / 100,
     remainingInstallments: Math.max(item.installmentsTotal - item.installmentsGenerated, 0),
   };
-}
-
-/** '2026-10-05' ou '2026-10-05T...' -> meia-noite UTC daquele dia. */
-function parseDateOnly(value: string) {
-  const [year, month, day] = value.slice(0, 10).split('-').map(Number);
-  return utcDate(year, month - 1, day);
-}
-
-/** Data-só UTC como 'AAAA-MM-DD'. */
-function toYmd(date: Date) {
-  return date.toISOString().slice(0, 10);
 }
 
 /** Só o nome do erro vai para log: nunca mensagem, valor ou descrição. */
@@ -116,89 +104,43 @@ export class InstallmentsService {
     };
   }
 
-  /** Núcleo compartilhado com a tela: validação, plano, datas e uma única escrita em transação. */
+  /** Núcleo compartilhado com a tela e o bot: uma única escrita em transação. */
   private async persist(
     userId: string,
     dto: CreateInstallmentPurchaseDto,
     rules?: ConversationWriteRules,
   ) {
     await this.entitlements.assertCanCreate(userId, 'installmentPurchases');
+    const schedule = await this.planPurchase(userId, dto, rules);
+    return writePurchase(this.prisma, userId, dto, schedule);
+  }
 
-    const description = typeof dto.description === 'string' ? dto.description.trim() : '';
-    if (description.length < DESCRIPTION_MIN || description.length > DESCRIPTION_MAX) {
-      throw new BadRequestException('Informe uma descrição de 2 a 120 caracteres.');
-    }
-    if (!Number.isFinite(dto.totalAmount) || dto.totalAmount < 0.01 || dto.totalAmount > 9_999_999_999 ||
-      new Prisma.Decimal(dto.totalAmount).decimalPlaces() > 2) {
-      throw new BadRequestException('Informe um valor total positivo com até duas casas decimais.');
-    }
-    if (!Number.isInteger(dto.installmentsTotal) || dto.installmentsTotal < 2 || dto.installmentsTotal > 60) {
-      throw new BadRequestException('Informe uma quantidade de parcelas de 2 a 60.');
-    }
-
+  /** Validação, plano e datas. Nada é gravado aqui. */
+  private async planPurchase(
+    userId: string,
+    dto: CreateInstallmentPurchaseDto,
+    rules?: ConversationWriteRules,
+  ): Promise<PurchaseSchedule> {
+    const description = validateDescription(dto.description);
+    validateTotalAmount(dto.totalAmount);
+    validateInstallmentsTotal(dto.installmentsTotal);
     await this.validateCategory(userId, dto.categoryId);
 
-    // Cada parcela sai igual, exceto a ultima: absorve a sobra do arredondamento (centavos inteiros).
-    const totalCents = Math.round(dto.totalAmount * 100);
-    const split = splitInstallments(totalCents, dto.installmentsTotal);
-    if (split === null) {
-      throw new BadRequestException(
-        'O valor de cada parcela ficaria abaixo de R$ 0,01. Reduza a quantidade de parcelas ou aumente o valor.',
-      );
-    }
+    const split = planInstallmentSplit(dto.totalAmount, dto.installmentsTotal);
+    // Um único relógio para hoje e para as datas desta gravação.
+    const today = await this.todayFor(userId);
+    const firstDue = dto.firstDueDate ? parseDateOnly(dto.firstDueDate) : today;
+    assertFirstDueAllowed(firstDue, today, rules);
 
+    return { description, installmentCents: split.installmentCents, firstDue };
+  }
+
+  private async todayFor(userId: string) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       select: { timezone: true },
     });
-    // Um único relógio para hoje e para as datas desta gravação.
-    const today = localToday(new Date(), user?.timezone ?? 'UTC');
-    const firstDue = dto.firstDueDate ? parseDateOnly(dto.firstDueDate) : today;
-
-    if (rules?.notBefore === 'today' && firstDue < today) {
-      throw new InstallmentFirstDueChangedError(toYmd(today));
-    }
-
-    // Mesmo limite das contas fixas: sem historico retroativo em massa, nem vencimento longe demais.
-    const earliest = utcDate(today.getUTCFullYear(), today.getUTCMonth() - 1, 1);
-    const latest = utcDate(today.getUTCFullYear() + 2, today.getUTCMonth(), today.getUTCDate());
-
-    if (firstDue < earliest) {
-      throw new BadRequestException('O vencimento da 1a parcela nao pode ser anterior ao mes passado.');
-    }
-
-    if (firstDue > latest) {
-      throw new BadRequestException('O vencimento da 1a parcela esta longe demais (maximo 2 anos).');
-    }
-
-    let callbackFinished = false;
-    try {
-      return await this.prisma.$transaction(async (tx) => {
-        // Cartao: lock do User antes de ler o cartao (mesma ordem do resto do dominio de cartao).
-        await lockForCardLink(tx, userId, dto.cardId);
-        const cardId = await resolveCardForCreate(tx, userId, dto.cardId, dto.paymentMethod);
-        const row = await tx.installmentPurchase.create({
-          data: {
-            userId,
-            description,
-            totalAmount: new Prisma.Decimal(dto.totalAmount),
-            installmentAmount: new Prisma.Decimal(split.installmentCents / 100),
-            installmentsTotal: dto.installmentsTotal,
-            categoryId: dto.categoryId ?? null,
-            paymentMethod: dto.paymentMethod ?? null,
-            cardId,
-            anchorDay: firstDue.getUTCDate(),
-            nextDueDate: firstDue,
-          },
-        });
-        callbackFinished = true;
-        return row;
-      });
-    } catch (error) {
-      // Callback concluiu e o commit falhou: não dá para afirmar que não gravou.
-      if (callbackFinished) throw new InstallmentWriteUncertainError();
-      throw error;
-    }
+    return localToday(new Date(), user?.timezone ?? 'UTC');
   }
 
   /**
