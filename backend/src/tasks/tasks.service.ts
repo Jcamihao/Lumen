@@ -6,7 +6,6 @@ import { CreateTaskDto } from './dto/create-task.dto';
 import { ListTasksQueryDto } from './dto/list-tasks-query.dto';
 import { UpdateTaskDto } from './dto/update-task.dto';
 import { TASK_INCLUDE } from './task-include';
-import { buildSubtaskRows } from './subtask-rows';
 import { buildNextOccurrence } from './recurrence/next-occurrence';
 import { isCompletingNow, habitStreakFields } from './update/completion';
 import { buildUpdateData } from './update/update-task.data';
