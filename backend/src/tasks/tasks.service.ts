@@ -11,6 +11,7 @@ import { buildNextOccurrence } from './recurrence/next-occurrence';
 import { isCompletingNow, habitStreakFields } from './update/completion';
 import { buildUpdateData } from './update/update-task.data';
 import { buildTaskListWhere } from './list/task-list-where';
+import { buildCreateTaskData } from './create/create-task.data';
 
 @Injectable()
 export class TasksService {
@@ -38,27 +39,7 @@ export class TasksService {
     await this.validateRelationships(userId, dto);
 
     const task = await this.prisma.task.create({
-      data: {
-        userId,
-        title: dto.title,
-        description: dto.description,
-        dueDate: dto.dueDate ? new Date(dto.dueDate) : undefined,
-        status: dto.status ?? TaskStatus.PENDING,
-        priority: dto.priority,
-        categoryId: dto.categoryId,
-        isRecurring: dto.isRecurring ?? false,
-        recurrenceRule: dto.recurrenceRule,
-        hasFinancialImpact: dto.hasFinancialImpact ?? false,
-        estimatedAmount:
-          dto.estimatedAmount !== undefined
-            ? new Prisma.Decimal(dto.estimatedAmount)
-            : undefined,
-        linkedGoalId: dto.linkedGoalId,
-        completedAt: dto.status === TaskStatus.DONE ? new Date() : null,
-        subtasks: dto.subtasks?.length
-          ? { create: buildSubtaskRows(dto.subtasks) }
-          : undefined,
-      },
+      data: buildCreateTaskData(userId, dto),
       include: TASK_INCLUDE,
     });
 
