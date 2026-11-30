@@ -1,5 +1,5 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
-import { NOW, build, stored } from './recurring-transactions.characterization.fixtures';
+import { NOW, build, stored } from './recurring-transactions.characterization.fixture';
 import { RecurrenceFrequency, TransactionType } from '@prisma/client';
 import { utcDate } from './recurrence.util';
 import { RecurringTransactionsService, toRecurringResponse } from './recurring-transactions.service';

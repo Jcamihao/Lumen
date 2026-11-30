@@ -2,7 +2,7 @@ import { NotFoundException } from '@nestjs/common';
 import { TransactionType } from '@prisma/client';
 import { utcDate } from './recurrence.util';
 import { RecurringTransactionsService } from './recurring-transactions.service';
-import { NOW, build, createDto, stored } from './recurring-transactions.characterization.fixtures';
+import { NOW, build, createDto, stored } from './recurring-transactions.characterization.fixture';
 
 describe('RecurringTransactionsService (caracterização: create e update)', () => {
   beforeEach(() => jest.useFakeTimers({ now: NOW }));
