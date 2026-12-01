@@ -26,13 +26,12 @@ export function usageKeysOf(node: MenuNode): string[] {
 }
 
 /**
- * Ordem de renderizacao (D3): contagem descendente, empate = ordem da arvore (estavel).
- * Sem contagem nenhuma o resultado e a arvore pura — o padrao nunca muda (D4).
+ * Ordem de renderizacao (D3): contagem descendente, empate = ordem da arvore. A ordenacao do JS e
+ * estavel (ES2019), entao quem tem a mesma contagem — ou nenhuma — guarda a posicao da arvore sem
+ * precisar de desempate por indice. Sem contagem (mapa ausente ou vazio) o resultado e a arvore
+ * pura: o padrao nunca muda (D4).
  */
 export function orderForRender(children: MenuNode[], counts?: ReadonlyMap<string, number>): MenuNode[] {
-  if (!counts || counts.size === 0) return children;
-  return children
-    .map((child, index) => ({ child, index, count: counts.get(usageKeyOf(child)) ?? 0 }))
-    .sort((a, b) => b.count - a.count || a.index - b.index)
-    .map((ranked) => ranked.child);
+  if (!counts) return children;
+  return [...children].sort((a, b) => (counts.get(usageKeyOf(b)) ?? 0) - (counts.get(usageKeyOf(a)) ?? 0));
 }

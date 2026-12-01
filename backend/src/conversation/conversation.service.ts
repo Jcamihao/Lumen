@@ -639,7 +639,6 @@ export class ConversationService {
    */
   private async menuUsageCounts(userId: string, node: MenuNode): Promise<Map<string, number>> {
     const keys = usageKeysOf(node);
-    if (keys.length === 0) return new Map();
     try {
       const rows = await this.prisma.conversationEvent.groupBy({
         by: ['intent'],
