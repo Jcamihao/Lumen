@@ -36,6 +36,8 @@ import { ConversationService } from './conversation.service';
     RemindersModule,
     NotificationsModule,
     SupportRequestsModule,
+    InsightsModule,
+    ForecastsModule,
   ],
   controllers: [ConversationController],
   providers: [ConversationService],
