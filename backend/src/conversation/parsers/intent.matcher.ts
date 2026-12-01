@@ -19,6 +19,10 @@ export type ReadIntent =
   | 'tasks_today'
   | 'tasks_overdue'
   | 'tasks_done'
+  | 'reminders'
+  | 'alerts'
+  | 'my_plan'
+  | 'plan_change'
   | 'help';
 
 /**
@@ -51,6 +55,36 @@ const TASK_READ_PHRASES: Array<{ intent: ReadIntent; phrases: string[] }> = [
   { intent: 'tasks', phrases: ['minhas tarefas', 'tarefas pendentes', 'tarefas', 'quais tarefas'] },
 ];
 
+/**
+ * Consultas de Avisos e Conta (contrato 12.3, D1): mesmos "curto com sobra". "meus avisos" abre a
+ * central porque o usuário não sabe o nome interno da área. "meu limite" ficou de fora de propósito:
+ * perto demais da leitura de cartão ("limite do cartão X").
+ */
+const AVISOS_READ_PHRASES: Array<{ intent: ReadIntent; phrases: string[] }> = [
+  { intent: 'reminders', phrases: ['meus lembretes', 'listar lembretes', 'lembretes'] },
+  {
+    intent: 'alerts',
+    phrases: ['meus alertas', 'alertas', 'minhas notificacoes', 'notificacoes', 'meus avisos'],
+  },
+  { intent: 'my_plan', phrases: ['meu plano', 'qual meu plano', 'que plano eu tenho', 'meus limites'] },
+  // D6: mudar plano é pagamento — o bot só devolve a instrução de ir à tela (frases de intenção).
+  {
+    intent: 'plan_change',
+    phrases: [
+      'mudar de plano',
+      'mudar plano',
+      'alterar plano',
+      'trocar de plano',
+      'quero mudar de plano',
+      'quero trocar de plano',
+      'quero assinar',
+      'assinar',
+      'cancelar assinatura',
+      'cancelar plano',
+    ],
+  },
+];
+
 export type IntentMatch =
   | { intent: ReadIntent }
   | { intent: 'import_receipt' }
@@ -80,7 +114,14 @@ export type IntentMatch =
   // Tarefas no bot (contrato 12.2, D2): criar; concluir (strict = sem a palavra "tarefa", só título exato); editar/apagar.
   | { intent: 'create_task'; body: string }
   | { intent: 'complete_task'; body: string; strict?: true }
-  | { intent: 'edit_task' | 'delete_task'; body: string };
+  | { intent: 'edit_task' | 'delete_task'; body: string }
+  // Avisos e Conta no bot (contrato 12.3, D1): lembretes (editar/apagar EXIGEM a palavra), marcar alerta
+  // (EXIGE a palavra tambem) e feedback com tipo pelo verbo.
+  | { intent: 'create_reminder'; body: string }
+  | { intent: 'edit_reminder' | 'delete_reminder'; body: string }
+  | { intent: 'mark_alert'; body: string }
+  | { intent: 'mark_all_alerts' }
+  | { intent: 'send_feedback'; feedbackType: 'FEEDBACK' | 'BUG_REPORT'; body: string };
 
 const EXPENSE_VERBS = ['gastei', 'paguei', 'comprei'];
 
@@ -116,6 +157,15 @@ export function matchIntent(rawText: string): IntentMatch | null {
   const taskWrite = matchTaskWrite(raw, tokens, words);
   if (taskWrite) return taskWrite;
 
+  const reminderWrite = matchReminderWrite(raw, tokens, words);
+  if (reminderWrite) return reminderWrite;
+
+  const alertWrite = matchAlertWrite(raw, tokens, words);
+  if (alertWrite) return alertWrite;
+
+  const feedbackWrite = matchFeedbackWrite(raw, tokens, words);
+  if (feedbackWrite) return feedbackWrite;
+
   const transactionChange = matchTransactionChange(raw, tokens, words);
   if (transactionChange) return transactionChange;
 
@@ -148,6 +198,8 @@ export function matchIntent(rawText: string): IntentMatch | null {
   if (finance) return finance;
   const taskRead = matchFromPhraseTable(TASK_READ_PHRASES, raw, phrase);
   if (taskRead) return taskRead;
+  const avisosRead = matchFromPhraseTable(AVISOS_READ_PHRASES, raw, phrase);
+  if (avisosRead) return avisosRead;
   if (LIST_CARD_PHRASES.includes(phrase)) return { intent: 'list_cards' };
   const cardRead = matchCardRead(raw, tokens, words);
   if (cardRead) return cardRead;
@@ -351,6 +403,98 @@ function matchTaskWrite(raw: string, tokens: string[], words: string[]): IntentM
   }
   if (!nounSaid) return null;
   return { intent: action, body };
+}
+
+/**
+ * Lembretes no bot (contrato 12.3, D1): "criar/novo lembrete X" cria (data vem no motor, D2);
+ * editar/apagar EXIGEM a palavra "lembrete" — sem ela o substantivo é ambíguo (fica com o 8a ou com a
+ * tarefa da 12.2). "me lembre de X" ficou fora (D10).
+ */
+const REMINDER_CREATE_PHRASES = ['criar lembrete', 'novo lembrete'];
+const REMINDER_NOUNS = new Set(['lembrete', 'lembretes']);
+
+function matchReminderWrite(raw: string, tokens: string[], words: string[]): IntentMatch | null {
+  if (raw.length > RAW_MAX_CHARS || raw.includes('?')) return null;
+  const phrase = words.join(' ');
+  for (const expected of REMINDER_CREATE_PHRASES) {
+    if (!startsWithPhrase(phrase, expected)) continue;
+    if (words.length > NEW_WRITE_MAX_WORDS) return null;
+    return { intent: 'create_reminder', body: tokens.slice(expected.split(' ').length).join(' ').trim() };
+  }
+  if (tokens.length > TASK_COMMAND_MAX_WORDS) return null;
+  const action: 'edit_reminder' | 'delete_reminder' | null = TRANSACTION_EDIT_VERBS.includes(words[0])
+    ? 'edit_reminder'
+    : TRANSACTION_DELETE_VERBS.includes(words[0])
+      ? 'delete_reminder'
+      : null;
+  if (action === null) return null;
+  let rest = tokens.slice(1);
+  while (rest.length > 0 && CHANGE_ARTICLES.has(normalizeWord(rest[0]))) rest = rest.slice(1);
+  if (rest.length === 0 || !REMINDER_NOUNS.has(normalizeWord(rest[0]))) return null;
+  return { intent: action, body: rest.slice(1).join(' ').trim() };
+}
+
+/**
+ * Marcar alerta como lido (contrato 12.3, D1/D5): exige a palavra alerta/aviso/notificação — "já li X"
+ * sem a palavra ficaria ambíguo demais (X pode ser livro, notícia, termo de uso). "marcar todos" exige
+ * o substantivo também (senão brigaria com "concluir todas as tarefas").
+ */
+const ALERT_NOUNS = new Set(['alerta', 'alertas', 'aviso', 'avisos', 'notificacao', 'notificacoes']);
+const MARK_ALERT_VERBS = new Set(['marcar', 'marquei', 'marque', 'li']);
+const MARK_ALL_PHRASES = new Set([
+  'marcar todos os alertas',
+  'marquei todos os alertas',
+  'li todos os alertas',
+  'marcar todos os avisos',
+  'marquei todos os avisos',
+  'li todos os avisos',
+  'marcar todas as notificacoes',
+  'marquei todas as notificacoes',
+  'li todas as notificacoes',
+]);
+
+function matchAlertWrite(raw: string, tokens: string[], words: string[]): IntentMatch | null {
+  if (raw.length > RAW_MAX_CHARS || raw.includes('?')) return null;
+  if (MARK_ALL_PHRASES.has(words.join(' '))) return { intent: 'mark_all_alerts' };
+  if (!MARK_ALERT_VERBS.has(words[0]) || tokens.length > TASK_COMMAND_MAX_WORDS) return null;
+  let rest = tokens.slice(1);
+  const dropArticlesAnd = (filler: Set<string>) => {
+    while (rest.length > 0 && (CHANGE_ARTICLES.has(normalizeWord(rest[0])) || filler.has(normalizeWord(rest[0])))) {
+      rest = rest.slice(1);
+    }
+  };
+  dropArticlesAnd(new Set(['como', 'lido', 'lidos']));
+  if (rest.length === 0 || !ALERT_NOUNS.has(normalizeWord(rest[0]))) return null;
+  rest = rest.slice(1);
+  dropArticlesAnd(new Set(['como', 'lido', 'lidos']));
+  // "marcar alerta fatura como lido": o enchendo do fim também sai.
+  while (rest.length > 0 && ['como', 'lido', 'lidos'].includes(normalizeWord(rest[rest.length - 1]))) {
+    rest = rest.slice(0, -1);
+  }
+  return { intent: 'mark_alert', body: rest.join(' ').trim() };
+}
+
+/**
+ * Feedback e bug para o suporte (contrato 12.3, D1/D7): o verbo escolhe o tipo. Corpo pode ter "?" e
+ * texto livre — é mensagem, não comando; o limite é o da mensagem inteira.
+ */
+const BUG_REPORT_HEADS = ['reportar bug', 'relatar bug', 'reportar um bug', 'relatar um bug'];
+
+function matchFeedbackWrite(raw: string, tokens: string[], words: string[]): IntentMatch | null {
+  if (raw.length > RAW_MAX_CHARS) return null;
+  const phrase = words.join(' ');
+  for (const head of BUG_REPORT_HEADS) {
+    if (!startsWithPhrase(phrase, head)) continue;
+    return {
+      intent: 'send_feedback',
+      feedbackType: 'BUG_REPORT',
+      body: tokens.slice(head.split(' ').length).join(' ').trim(),
+    };
+  }
+  if (words[0] === 'feedback' || words[0] === 'comentario') {
+    return { intent: 'send_feedback', feedbackType: 'FEEDBACK', body: tokens.slice(1).join(' ').trim() };
+  }
+  return null;
 }
 
 /** As intenções novas (reserva, limite, conta fixa, parcelado) têm seu próprio limite de 20 palavras; não ampliam o matcher do 3b1. */

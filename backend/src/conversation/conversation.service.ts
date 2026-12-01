@@ -6,6 +6,7 @@ import {
   ConversationState,
   PaymentMethod,
   Prisma,
+  ReminderStatus,
   TaskStatus,
   TransactionType,
 } from '@prisma/client';
@@ -62,7 +63,16 @@ import { ExitKind, exitKindOf, isGreeting } from './menu/exit-words';
 import { greetingFor } from './menu/greeting';
 import { MENU_REPLIES, menuText, menuViewOf, withDica } from './menu/menu.view';
 import { MenuActionInput, MenuNode } from './menu/menu.types';
-import type { TargetChangeDraft, TaskChangeDraft, TaskDraft, TransactionChangeDraft } from './conversation.types';
+import type {
+  AlertMarkDraft,
+  FeedbackDraft,
+  ReminderChangeDraft,
+  ReminderDraft,
+  TargetChangeDraft,
+  TaskChangeDraft,
+  TaskDraft,
+  TransactionChangeDraft,
+} from './conversation.types';
 import { UpdateTransactionDto } from '../transactions/dto/update-transaction.dto';
 import { UpdateGoalDto } from '../goals/dto/update-goal.dto';
 import { UpdateEnvelopeDto } from '../envelopes/dto/update-envelope.dto';
@@ -112,6 +122,52 @@ import {
   taskTitleEquals,
   TASK_LIST_MAX_ITEMS,
 } from './task-change';
+import {
+  ALERT_LIST_MAX_ITEMS,
+  ALERT_MAX_CANDIDATES,
+  ALERT_REPLIES,
+  type AlertRow,
+  alertCandidateListText,
+  alertMarkAllText,
+  alertMarkOneText,
+  alertsReadText,
+  isAlertMarkDraft,
+} from './alert-mark';
+import {
+  FEEDBACK_REPLIES,
+  FEEDBACK_MESSAGE_MAX,
+  FEEDBACK_MESSAGE_MIN,
+  PLAN_CHANGE_REDIRECT,
+  feedbackDraftText,
+  feedbackSubject,
+  planUsageText,
+} from './conta-texts';
+import {
+  REMINDER_CHANGE_MAX_CANDIDATES,
+  REMINDER_HOUR,
+  REMINDER_MINUTE,
+  REMINDER_REPLIES,
+  REMINDER_READ_TEXT,
+  REMINDER_TITLE_MAX,
+  REMINDER_TITLE_MIN,
+  REMINDER_LIST_MAX_ITEMS,
+  type ReminderCandidate,
+  describeReminder,
+  formatReminderLine,
+  isReminderChangeDraft,
+  matchesReminderTitle,
+  parseReminderChange,
+  reminderDateLabel,
+  reminderDraftText,
+  remindAtLabel,
+  tomorrowYmd,
+  utcMsForWallClock,
+} from './reminder-change';
+import { RemindersService } from '../reminders/reminders.service';
+import { UpdateReminderDto } from '../reminders/dto/update-reminder.dto';
+import { NotificationsService } from '../notifications/notifications.service';
+import { SupportRequestsService } from '../support-requests/support-requests.service';
+import { getPlan } from '../billing/plans.catalog';
 import {
   TX_CHANGE_MAX_CANDIDATES,
   TX_LIST_PAGE_SIZE,
@@ -267,6 +323,10 @@ const READ_INTENTS: Array<ReadIntent | 'credit_card'> = [
   'tasks_today',
   'tasks_overdue',
   'tasks_done',
+  'reminders',
+  'alerts',
+  'my_plan',
+  'plan_change',
 ];
 /** Janela de "o que vence" em dias, a partir de hoje no fuso do usuário (contrato D4). */
 const UPCOMING_WINDOW_DAYS = 30;
@@ -407,6 +467,9 @@ export class ConversationService {
     private readonly creditCards: CreditCardsService,
     private readonly financeCategories: FinanceCategoriesService,
     private readonly tasks: TasksService,
+    private readonly reminders: RemindersService,
+    private readonly notifications: NotificationsService,
+    private readonly supportRequests: SupportRequestsService,
   ) {}
 
   /** Mensagem digitada (canal APP ou WhatsApp). Ordem de decisao: contrato secao 6 e motor. */
@@ -675,6 +738,26 @@ export class ConversationService {
         body: intent.body,
         strict: intent.intent === 'complete_task' && intent.strict === true,
       });
+    }
+    if (intent.intent === 'create_reminder') {
+      return this.startReminderDraft({ input, body: intent.body });
+    }
+    if (intent.intent === 'edit_reminder' || intent.intent === 'delete_reminder') {
+      // Lembretes no bot (contrato 12.3, D3): mesma máquina da 12.2, sem COMPLETE e sem "sem data".
+      return this.startReminderChange({
+        input,
+        action: intent.intent === 'edit_reminder' ? 'EDIT' : 'DELETE',
+        body: intent.body,
+      });
+    }
+    if (intent.intent === 'mark_alert') {
+      return this.startAlertMark({ input, action: 'ONE', body: intent.body });
+    }
+    if (intent.intent === 'mark_all_alerts') {
+      return this.startAlertMark({ input, action: 'ALL', body: '' });
+    }
+    if (intent.intent === 'send_feedback') {
+      return this.startFeedbackDraft({ input, feedbackType: intent.feedbackType, body: intent.body });
     }
     return this.runRead(input, intent, 'IDLE');
   }
@@ -2074,6 +2157,22 @@ export class ConversationService {
       // "título lavar o carro", "data 12/12", "sem data" — também depois da prévia, para mudar mais de um campo.
       return this.fillPendingField({ input, session, text });
     }
+    if (isReminderChangeDraft(pendingDraft) && pendingDraft.pendingField === 'reminderChoice' && !awaiting && (intent === null || /^\d/.test(text))) {
+      // Lembrete: número escolhe; texto vira busca (contrato 12.3, D3). Igual ao ramo de tarefa.
+      return this.fillPendingField({ input, session, text });
+    }
+    if (isReminderChangeDraft(pendingDraft) && pendingDraft.action === 'EDIT' && pendingDraft.pendingField !== 'reminderChoice' && !intent) {
+      // "título lavar o carro", "data 12/12" — também depois da prévia, para mudar mais de um campo.
+      return this.fillPendingField({ input, session, text });
+    }
+    if (isAlertMarkDraft(pendingDraft) && pendingDraft.pendingField === 'alertChoice' && !awaiting && (intent === null || /^\d/.test(text))) {
+      // Marcar um alerta: número escolhe; texto vira busca nos não lidos (contrato 12.3, D5).
+      return this.fillPendingField({ input, session, text });
+    }
+    if (draftKind(pendingDraft) === 'FEEDBACK' && pendingDraft.pendingField === 'message' && !awaiting && !intent) {
+      // O texto livre do feedback (não casa comando) é a própria mensagem (contrato 12.3, D7).
+      return this.fillPendingField({ input, session, text });
+    }
     // Texto que começa com número é a resposta pedida (nome, descrição, quantidade, data), não um comando (contrato 4).
     if (!awaiting && startsWithNumericAnswer(pendingDraft) && /^\d/.test(text)) {
       return this.fillPendingField({ input, session, text });
@@ -2176,6 +2275,18 @@ export class ConversationService {
     }
     if (draft.kind === 'TASK') {
       return this.answerTask(draft, value);
+    }
+    if (isReminderChangeDraft(draft)) {
+      return this.answerReminderChange(userId, draft, value, today);
+    }
+    if (draft.kind === 'REMINDER') {
+      return this.answerReminder(draft, value);
+    }
+    if (isAlertMarkDraft(draft)) {
+      return this.answerAlertMark(userId, draft, value);
+    }
+    if (draft.kind === 'FEEDBACK') {
+      return this.answerFeedback(draft, value);
     }
     if (draft.kind === 'GOAL') {
       return this.answerGoal(userId, draft, value);
@@ -2608,6 +2719,18 @@ export class ConversationService {
     }
     if (draft.kind === 'TASK') {
       return this.applyTask(userId, draft);
+    }
+    if (isReminderChangeDraft(draft)) {
+      return this.applyReminderChange(userId, draft);
+    }
+    if (draft.kind === 'REMINDER') {
+      return this.applyReminder(userId, draft);
+    }
+    if (isAlertMarkDraft(draft)) {
+      return this.applyAlertMark(userId, draft);
+    }
+    if (draft.kind === 'FEEDBACK') {
+      return this.applyFeedback(userId, draft);
     }
     if (draft.kind === 'GOAL') {
       return this.applyGoal(userId, draft);
@@ -3673,6 +3796,516 @@ export class ConversationService {
     return this.infoReply([header, ...lines].join('\n'), {});
   }
 
+  // ---------- Avisos e Conta (contrato 12.3) ----------
+
+  /**
+   * Lembrete novo (D2): a data vem só dos tokens que o parser global aceita (ontem/anteontem viram
+   * data passada = erro); sem data é AMANHÃ no fuso de quem fala. A hora é sempre 09:00 no fuso —
+   * aplicada no apply, quando o instante é montado. A única pergunta é o nome, quando falta.
+   */
+  private async startReminderDraft(args: { input: ConversationInput; body: string }): Promise<ConversationReply> {
+    const { input, body } = args;
+    const trimmed = body.trim();
+    const today = await this.todayYmd(input.userId, input.receivedAt);
+    const tokens = splitTokens(trimmed);
+    let ymd: string | null = null;
+    let invalidDate = false;
+    let dateSeen = false;
+    const kept: string[] = [];
+    for (const token of tokens) {
+      const parsed = dateSeen ? null : parseDateToken(token, today);
+      if (parsed === null) {
+        kept.push(token);
+      } else if (parsed.kind === 'INVALID') {
+        invalidDate = true;
+        dateSeen = true;
+      } else {
+        ymd = parsed.ymd;
+        dateSeen = true;
+      }
+    }
+    if (invalidDate) {
+      await this.recordEvent(input, 'create_reminder', ConversationOutcome.ERROR);
+      return this.reply('ERROR', 'IDLE', REPLIES.invalidDate);
+    }
+    if (ymd !== null && ymd < today) {
+      await this.recordEvent(input, 'create_reminder', ConversationOutcome.RECOGNIZED);
+      return this.reply('ERROR', 'IDLE', REMINDER_REPLIES.pastDate);
+    }
+    const title = kept.join(' ').trim();
+    if (title.length > 0 && title.length < REMINDER_TITLE_MIN) {
+      await this.recordEvent(input, 'create_reminder', ConversationOutcome.ERROR);
+      return this.reply('ERROR', 'IDLE', REMINDER_REPLIES.titleShort);
+    }
+    if (title.length > REMINDER_TITLE_MAX) {
+      await this.recordEvent(input, 'create_reminder', ConversationOutcome.ERROR);
+      return this.reply('ERROR', 'IDLE', REMINDER_REPLIES.titleLong);
+    }
+    const draft: ReminderDraft = {
+      kind: 'REMINDER',
+      title: title.length > 0 ? title : null,
+      ymd: ymd ?? tomorrowYmd(today),
+      pendingField: title.length > 0 ? null : 'title',
+    };
+    return this.saveNewDraft({ input, intent: 'create_reminder', draft, today });
+  }
+
+  /** Resposta ao nome do lembrete novo (única pergunta do rascunho). Data não se emenda aqui: é etapa de editar. */
+  private async answerReminder(draft: ReminderDraft, value: string): Promise<PendingAnswer> {
+    const text = value.trim();
+    if (text.length < REMINDER_TITLE_MIN) {
+      return { status: 'ASK', outcome: ConversationOutcome.UNRECOGNIZED, question: REMINDER_REPLIES.askReminderTitle, prefix: REMINDER_REPLIES.titleShort };
+    }
+    if (text.length > REMINDER_TITLE_MAX) {
+      return { status: 'ERROR', text: REMINDER_REPLIES.titleLong };
+    }
+    draft.title = text;
+    draft.pendingField = null;
+    return { status: 'UPDATED' };
+  }
+
+  /**
+   * Editar/apagar lembrete (D3): mesma máquina da 12.2 (lista numerada, número ou nova busca, uma
+   * mudança por mensagem, conflito de updatedAt). Sem COMPLETE e sem a busca strict (o matcher exige a palavra).
+   */
+  private async startReminderChange(args: {
+    input: ConversationInput;
+    action: 'EDIT' | 'DELETE';
+    body: string;
+  }): Promise<ConversationReply> {
+    const { input, action, body } = args;
+    const intent = action === 'EDIT' ? 'edit_reminder' : 'delete_reminder';
+    const draft: ReminderChangeDraft = {
+      kind: 'REMINDER_CHANGE',
+      action,
+      candidateIds: [],
+      targetId: null,
+      targetUpdatedAt: null,
+      changes: {},
+      pendingField: 'reminderChoice',
+    };
+    if (body.length > 0) {
+      const found = await this.searchReminders(input.userId, body);
+      if (found.length === 0) {
+        await this.recordEvent(input, intent, ConversationOutcome.RECOGNIZED);
+        return this.reply('INFO', 'IDLE', REMINDER_REPLIES.reminderNotFound);
+      }
+      draft.candidateIds = found.map((candidate) => candidate.id);
+    }
+    const today = await this.todayYmd(input.userId, input.receivedAt);
+    return this.saveNewDraft({ input, intent, draft, today });
+  }
+
+  /** Busca de lembrete (D3): todos os status (editar/apagar também mexem em enviado), contém, até 5, mais próximos primeiro. */
+  private async searchReminders(userId: string, body: string): Promise<ReminderCandidate[]> {
+    const term = normalize(body.trim());
+    if (term.length === 0) {
+      return [];
+    }
+    const rows = await this.prisma.reminder.findMany({
+      where: { userId },
+      select: REMINDER_CHANGE_SELECT,
+      orderBy: { remindAt: 'asc' },
+    });
+    return rows.filter((row) => matchesReminderTitle(row.title, term)).slice(0, REMINDER_CHANGE_MAX_CANDIDATES).map(toReminderCandidate);
+  }
+
+  /** Lembrete do dono pelo id (id + userId, nunca só o id). */
+  private async loadReminderCandidate(userId: string, id: string): Promise<ReminderCandidate | null> {
+    const row = await this.prisma.reminder.findFirst({ where: { id, userId }, select: REMINDER_CHANGE_SELECT });
+    return row === null ? null : toReminderCandidate(row);
+  }
+
+  /** Lista numerada dos candidatos que ainda existem (padrão da 12.2). */
+  private async reminderListText(userId: string, ids: string[], today: string): Promise<string> {
+    const rows = await this.prisma.reminder.findMany({ where: { userId, id: { in: ids } }, select: REMINDER_CHANGE_SELECT });
+    const byId = new Map(rows.map((row) => [row.id, toReminderCandidate(row)]));
+    const { timezone } = await this.prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { timezone: true } });
+    const lines = ids
+      .map((id, index) => {
+        const candidate = byId.get(id);
+        return candidate ? formatReminderLine(index, candidate, timezone, today) : null;
+      })
+      .filter((line): line is string => line !== null);
+    return [REMINDER_REPLIES.pickHeaderReminder, ...lines].join('\n');
+  }
+
+  /** Resposta da lista (número ou nova busca) e da etapa de editar (uma mudança por mensagem). */
+  private async answerReminderChange(
+    userId: string,
+    draft: ReminderChangeDraft,
+    value: string,
+    today: string,
+  ): Promise<PendingAnswer> {
+    if (draft.pendingField === 'reminderChoice') {
+      if (draft.candidateIds.length === 0) {
+        const found = await this.searchReminders(userId, value);
+        if (found.length === 0) {
+          return { status: 'ERROR', text: REMINDER_REPLIES.reminderNotFound };
+        }
+        draft.candidateIds = found.map((candidate) => candidate.id);
+        return { status: 'UPDATED' };
+      }
+      const chosen = /^[1-5]$/.test(value) ? draft.candidateIds[Number(value) - 1] : undefined;
+      if (chosen === undefined) {
+        return {
+          status: 'ASK',
+          outcome: ConversationOutcome.UNRECOGNIZED,
+          question: await this.reminderListText(userId, draft.candidateIds, today),
+        };
+      }
+      const row = await this.loadReminderCandidate(userId, chosen);
+      if (row === null) {
+        return { status: 'ERROR', text: REMINDER_REPLIES.reminderGone };
+      }
+      draft.targetId = row.id;
+      draft.targetUpdatedAt = row.updatedAt.toISOString();
+      draft.candidateIds = [];
+      draft.pendingField = draft.action === 'EDIT' ? 'change' : null;
+      return { status: 'UPDATED' };
+    }
+    if (draft.targetId === null) {
+      return { status: 'ERROR', text: REMINDER_REPLIES.reminderGone };
+    }
+    const parsed = parseReminderChange(value, today);
+    if (parsed.ok === false) {
+      return { status: 'ERROR', text: parsed.text };
+    }
+    if (parsed.field === 'title') {
+      draft.changes.title = parsed.text;
+    } else {
+      draft.changes.ymd = parsed.ymd;
+    }
+    draft.pendingField = null;
+    return { status: 'UPDATED' };
+  }
+
+  /** Prévia neutra (padrão D8 da 12.2): antes → depois; apagar com o aviso de apagamento definitivo. */
+  private async reminderChangeText(userId: string, draft: ReminderChangeDraft, today: string): Promise<string> {
+    const target = draft.targetId === null ? null : await this.loadReminderCandidate(userId, draft.targetId);
+    if (target === null) {
+      return REMINDER_REPLIES.reminderGone;
+    }
+    const { timezone } = await this.prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { timezone: true } });
+    const described = describeReminder(target, timezone, today);
+    if (draft.action === 'DELETE') {
+      return [
+        `Apagar lembrete: ${described}.`,
+        REMINDER_REPLIES.deleteWarning,
+        REMINDER_REPLIES.deleteNeedsWord,
+      ].join('\n');
+    }
+    const lines: string[] = [`Editar lembrete: ${described}.`];
+    let changed = false;
+    if (draft.changes.title !== undefined && draft.changes.title !== target.title) {
+      lines.push(`Título: ${target.title} → ${draft.changes.title}`);
+      changed = true;
+    }
+    if (draft.changes.ymd !== undefined) {
+      const before = remindAtLabel(target.remindAt, timezone, today);
+      const after = reminderDateLabel(draft.changes.ymd, today);
+      if (before !== after) {
+        lines.push(`Quando: ${before} → ${after}`);
+        changed = true;
+      }
+    }
+    if (!changed) {
+      return REMINDER_REPLIES.nothingToChange;
+    }
+    lines.push(REMINDER_REPLIES.editConfirm);
+    return lines.join('\n');
+  }
+
+  /** Criação pelo RemindersService da tela (agenda o job e invalida o dashboard junto). Data = 09:00 no fuso (D2). */
+  private async applyReminder(userId: string, draft: ReminderDraft): Promise<AppliedAction> {
+    if (draft.title === null) {
+      throw new Error('rascunho de lembrete sem nome');
+    }
+    const { timezone } = await this.prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { timezone: true } });
+    const remindAt = new Date(utcMsForWallClock(draft.ymd, REMINDER_HOUR, REMINDER_MINUTE, timezone)).toISOString();
+    const reminder = await this.reminders.create(userId, { title: draft.title, remindAt });
+    return { text: `Criei o lembrete "${draft.title}".`, data: { reminderId: reminder.id }, resultRef: reminder.id };
+  }
+
+  /**
+   * Grava pelo RemindersService da tela (D3): update força SCHEDULED/sentAt-null (reativa um enviado —
+   * comportamento da tela). Relê com id + userId; conflito de updatedAt recusa (padrão 8b).
+   */
+  private async applyReminderChange(userId: string, draft: ReminderChangeDraft): Promise<AppliedAction> {
+    const reminder = draft.targetId === null ? null : await this.loadReminderCandidate(userId, draft.targetId);
+    if (reminder === null) {
+      throw new NotFoundException(REMINDER_REPLIES.reminderGone);
+    }
+    if (reminder.updatedAt.toISOString() !== draft.targetUpdatedAt) {
+      throw new ConflictException(REMINDER_REPLIES.reminderChanged);
+    }
+    if (draft.action === 'DELETE') {
+      await this.reminders.remove(userId, reminder.id);
+      return { text: `Apaguei o lembrete "${reminder.title}".`, data: { reminderId: reminder.id }, resultRef: reminder.id };
+    }
+    const dto: UpdateReminderDto = {};
+    if (draft.changes.title !== undefined) {
+      dto.title = draft.changes.title;
+    }
+    if (draft.changes.ymd !== undefined) {
+      const { timezone } = await this.prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { timezone: true } });
+      dto.remindAt = new Date(utcMsForWallClock(draft.changes.ymd, REMINDER_HOUR, REMINDER_MINUTE, timezone)).toISOString();
+    }
+    await this.reminders.update(userId, reminder.id, dto);
+    return { text: `Alterei o lembrete "${reminder.title}".`, data: { reminderId: reminder.id }, resultRef: reminder.id };
+  }
+
+  /**
+   * Marcar alerta (D5): ONE busca nos NÃO LIDOS (número ou nova busca); ALL trava em candidateIds os
+   * não lidos dos 20 listados AGORA — se não há nenhum, nem abre rascunho.
+   */
+  private async startAlertMark(args: {
+    input: ConversationInput;
+    action: 'ONE' | 'ALL';
+    body: string;
+  }): Promise<ConversationReply> {
+    const { input, action, body } = args;
+    const intent = action === 'ONE' ? 'mark_alert' : 'mark_all_alerts';
+    const draft: AlertMarkDraft = {
+      kind: 'ALERT_MARK',
+      action,
+      candidateIds: [],
+      targetId: null,
+      pendingField: action === 'ONE' ? 'alertChoice' : null,
+    };
+    if (action === 'ALL') {
+      const unread = await this.unreadAlertIds(input.userId);
+      if (unread.length === 0) {
+        await this.recordEvent(input, intent, ConversationOutcome.RECOGNIZED);
+        return this.reply('INFO', 'IDLE', ALERT_REPLIES.nothingToMark);
+      }
+      draft.candidateIds = unread;
+    } else if (body.length > 0) {
+      const found = await this.searchAlerts(input.userId, body);
+      if (found.length === 0) {
+        await this.recordEvent(input, intent, ConversationOutcome.RECOGNIZED);
+        return this.reply('INFO', 'IDLE', ALERT_REPLIES.alertNotFound);
+      }
+      draft.candidateIds = found.map((row) => row.id);
+    }
+    const today = await this.todayYmd(input.userId, input.receivedAt);
+    return this.saveNewDraft({ input, intent, draft, today });
+  }
+
+  /** Busca nos não lidos dos 20 mais novos (mesmo alcance da leitura — D5). */
+  private async searchAlerts(userId: string, body: string): Promise<AlertRow[]> {
+    const term = normalize(body.trim());
+    if (term.length === 0) {
+      return [];
+    }
+    const rows = await this.prisma.notification.findMany({
+      where: { userId, isRead: false },
+      select: { id: true, title: true, isRead: true, createdAt: true },
+      orderBy: { createdAt: 'desc' },
+      take: ALERT_LIST_MAX_ITEMS,
+    });
+    return rows.filter((row) => normalize(row.title).includes(term)).slice(0, ALERT_MAX_CANDIDATES);
+  }
+
+  /** Ids não lidos entre os 20 mais novos (o "marcar todos" é sobre estes, não sobre a tabela inteira). */
+  private async unreadAlertIds(userId: string): Promise<string[]> {
+    const rows = await this.prisma.notification.findMany({
+      where: { userId, isRead: false },
+      select: { id: true },
+      orderBy: { createdAt: 'desc' },
+      take: ALERT_LIST_MAX_ITEMS,
+    });
+    return rows.map((row) => row.id);
+  }
+
+  private async loadAlert(userId: string, id: string): Promise<AlertRow | null> {
+    return this.prisma.notification.findFirst({
+      where: { userId, id },
+      select: { id: true, title: true, isRead: true, createdAt: true },
+    });
+  }
+
+  private async alertListText(userId: string, ids: string[]): Promise<string> {
+    const rows = await this.prisma.notification.findMany({
+      where: { userId, id: { in: ids } },
+      select: { id: true, title: true, isRead: true, createdAt: true },
+    });
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const kept = ids.map((id) => byId.get(id)).filter((row): row is AlertRow => row !== undefined);
+    const { timezone } = await this.prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { timezone: true } });
+    return alertCandidateListText(kept, timezone);
+  }
+
+  /** Resposta da lista de alertas: número OU nova busca nos não lidos (padrão da 12.2). */
+  private async answerAlertMark(userId: string, draft: AlertMarkDraft, value: string): Promise<PendingAnswer> {
+    if (draft.candidateIds.length === 0) {
+      const found = await this.searchAlerts(userId, value);
+      if (found.length === 0) {
+        return { status: 'ERROR', text: ALERT_REPLIES.alertNotFound };
+      }
+      draft.candidateIds = found.map((row) => row.id);
+      return { status: 'UPDATED' };
+    }
+    const chosen = /^[1-5]$/.test(value) ? draft.candidateIds[Number(value) - 1] : undefined;
+    if (chosen === undefined) {
+      return {
+        status: 'ASK',
+        outcome: ConversationOutcome.UNRECOGNIZED,
+        question: await this.alertListText(userId, draft.candidateIds),
+      };
+    }
+    const row = await this.loadAlert(userId, chosen);
+    if (row === null) {
+      return { status: 'ERROR', text: ALERT_REPLIES.alertGone };
+    }
+    if (row.isRead) {
+      return { status: 'ERROR', text: ALERT_REPLIES.alertAlreadyRead };
+    }
+    draft.targetId = row.id;
+    draft.candidateIds = [];
+    draft.pendingField = null;
+    return { status: 'UPDATED' };
+  }
+
+  /** Prévia da marcação; para ALL mostra a contagem AINDA não lida (pode ter lido tudo pela tela no meio). */
+  private async alertMarkText(userId: string, draft: AlertMarkDraft): Promise<string> {
+    if (draft.action === 'ONE') {
+      const row = draft.targetId === null ? null : await this.loadAlert(userId, draft.targetId);
+      if (row === null) {
+        return ALERT_REPLIES.alertGone;
+      }
+      return alertMarkOneText(truncate(row.title));
+    }
+    const unread = await this.prisma.notification.count({
+      where: { userId, id: { in: draft.candidateIds }, isRead: false },
+    });
+    return unread === 0 ? ALERT_REPLIES.nothingToMark : alertMarkAllText(unread);
+  }
+
+  /**
+   * ONE relê com id + userId (confirmação forjada de outro usuário nunca acha o alerta). ALL aplica em
+   * loop pelo markAsRead do serviço (não há updateMany lá — D5) sobre os ainda não lidos dos ids travados.
+   */
+  private async applyAlertMark(userId: string, draft: AlertMarkDraft): Promise<AppliedAction> {
+    if (draft.action === 'ONE') {
+      const row = draft.targetId === null ? null : await this.loadAlert(userId, draft.targetId);
+      if (row === null) {
+        throw new NotFoundException(ALERT_REPLIES.alertGone);
+      }
+      await this.notifications.markAsRead(userId, row.id);
+      return {
+        text: `Marquei o alerta "${truncate(row.title)}" como lido.`,
+        data: { notificationId: row.id },
+        resultRef: row.id,
+      };
+    }
+    const rows = await this.prisma.notification.findMany({
+      where: { userId, id: { in: draft.candidateIds }, isRead: false },
+      select: { id: true },
+    });
+    if (rows.length === 0) {
+      return { text: ALERT_REPLIES.nothingToMark, data: {}, resultRef: 'alerts' };
+    }
+    for (const row of rows) {
+      await this.notifications.markAsRead(userId, row.id);
+    }
+    return {
+      text: rows.length === 1 ? 'Marquei o alerta como lido.' : `Marquei ${rows.length} alertas como lidos.`,
+      data: {},
+      resultRef: 'alerts',
+    };
+  }
+
+  /** Feedback/bug (D7): o corpo vem junto ou é perguntado uma vez; o tipo veio do verbo (D1). */
+  private async startFeedbackDraft(args: {
+    input: ConversationInput;
+    feedbackType: 'FEEDBACK' | 'BUG_REPORT';
+    body: string;
+  }): Promise<ConversationReply> {
+    const { input, feedbackType, body } = args;
+    const message = body.trim();
+    if (message.length > 0 && message.length < FEEDBACK_MESSAGE_MIN) {
+      await this.recordEvent(input, 'send_feedback', ConversationOutcome.ERROR);
+      return this.reply('ERROR', 'IDLE', FEEDBACK_REPLIES.messageShort);
+    }
+    if (message.length > FEEDBACK_MESSAGE_MAX) {
+      await this.recordEvent(input, 'send_feedback', ConversationOutcome.ERROR);
+      return this.reply('ERROR', 'IDLE', FEEDBACK_REPLIES.messageLong);
+    }
+    const draft: FeedbackDraft = {
+      kind: 'FEEDBACK',
+      type: feedbackType,
+      message: message.length > 0 ? message : null,
+      pendingField: message.length > 0 ? null : 'message',
+    };
+    const today = await this.todayYmd(input.userId, input.receivedAt);
+    return this.saveNewDraft({ input, intent: 'send_feedback', draft, today });
+  }
+
+  private async answerFeedback(draft: FeedbackDraft, value: string): Promise<PendingAnswer> {
+    const text = value.trim();
+    if (text.length < FEEDBACK_MESSAGE_MIN) {
+      return { status: 'ASK', outcome: ConversationOutcome.UNRECOGNIZED, question: FEEDBACK_REPLIES.askMessage, prefix: FEEDBACK_REPLIES.messageShort };
+    }
+    if (text.length > FEEDBACK_MESSAGE_MAX) {
+      return { status: 'ERROR', text: FEEDBACK_REPLIES.messageLong };
+    }
+    draft.message = text;
+    draft.pendingField = null;
+    return { status: 'UPDATED' };
+  }
+
+  /** Grava pelo SupportRequestsService da tela; o e-mail (não-nulo no schema) é o snapshot do DTO. */
+  private async applyFeedback(userId: string, draft: FeedbackDraft): Promise<AppliedAction> {
+    if (draft.message === null) {
+      throw new Error('rascunho de feedback sem mensagem');
+    }
+    const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { email: true } });
+    const created = await this.supportRequests.create(userId, user.email, {
+      type: draft.type,
+      subject: feedbackSubject(draft.message),
+      message: draft.message,
+    });
+    return {
+      text: draft.type === 'BUG_REPORT' ? 'Enviei o relatório de bug para o suporte.' : 'Enviei seu feedback para o suporte.',
+      data: { supportRequestId: created.id },
+      resultRef: created.id,
+    };
+  }
+
+  /** "meus lembretes" (D4): só agendados, mais próximos primeiro, até 10 + "+N outros". */
+  private async remindersReply(userId: string, now: Date): Promise<ConversationReply> {
+    const { timezone } = await this.prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { timezone: true } });
+    const today = localToday(now, timezone).toISOString().slice(0, 10);
+    const rows = await this.prisma.reminder.findMany({
+      where: { userId, status: ReminderStatus.SCHEDULED },
+      select: { title: true, remindAt: true },
+      orderBy: { remindAt: 'asc' },
+    });
+    if (rows.length === 0) {
+      return this.infoReply(REMINDER_READ_TEXT.empty, {});
+    }
+    const shown = rows.slice(0, REMINDER_LIST_MAX_ITEMS);
+    const lines = shown.map((row, index) => `${index + 1}) ${truncate(row.title)} · ${remindAtLabel(row.remindAt, timezone, today)}`);
+    if (rows.length > shown.length) {
+      lines.push(`+${rows.length - shown.length} ${REMINDER_READ_TEXT.moreSuffix}`);
+    }
+    return this.infoReply([REMINDER_READ_TEXT.header, ...lines].join('\n'), {});
+  }
+
+  /** "meus alertas": os 20 mais novos do serviço, com marcação de lido/não lido (D4). */
+  private async alertsReply(userId: string): Promise<ConversationReply> {
+    const rows = await this.notifications.list(userId);
+    const { timezone } = await this.prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { timezone: true } });
+    return this.infoReply(alertsReadText(rows, timezone), {});
+  }
+
+  /** "meu plano" (D6): só consulta — getUsage do mesmo serviço da tela de plano. */
+  private async planReply(userId: string): Promise<ConversationReply> {
+    const usage = await this.entitlements.getUsage(userId);
+    return this.infoReply(planUsageText(usage, getPlan(usage.plan).label), {});
+  }
+
   private async applyTransaction(userId: string, draft: ExpenseOrIncomeDraft, categoryName: string | null): Promise<AppliedAction> {
     const created = await this.transactions.create(userId, {
       type: draft.type,
@@ -3895,6 +4528,14 @@ export class ConversationService {
         return this.tasksReply(userId, 'OVERDUE', now);
       case 'tasks_done':
         return this.tasksReply(userId, 'DONE', now);
+      case 'reminders':
+        return this.remindersReply(userId, now);
+      case 'alerts':
+        return this.alertsReply(userId);
+      case 'my_plan':
+        return this.planReply(userId);
+      case 'plan_change':
+        return this.reply('INFO', 'IDLE', PLAN_CHANGE_REDIRECT);
       case 'help':
         return this.reply('HELP', 'IDLE', REPLIES.help);
       default:
@@ -4278,6 +4919,18 @@ export class ConversationService {
     if (draft.kind === 'TASK') {
       return taskDraftText(draft, today);
     }
+    if (isReminderChangeDraft(draft)) {
+      return this.reminderChangeText(session.userId, draft, today);
+    }
+    if (draft.kind === 'REMINDER') {
+      return reminderDraftText(draft, today);
+    }
+    if (isAlertMarkDraft(draft)) {
+      return this.alertMarkText(session.userId, draft);
+    }
+    if (draft.kind === 'FEEDBACK') {
+      return feedbackDraftText(draft);
+    }
     if (draft.kind === 'ENVELOPE') {
       return envelopeDraftText({
         name: draft.name ?? 'a informar',
@@ -4382,6 +5035,21 @@ export class ConversationService {
     }
     if (draft.kind === 'TASK') {
       return TASK_REPLIES.askTaskTitle;
+    }
+    if (isReminderChangeDraft(draft)) {
+      if (draft.pendingField === 'change') return REMINDER_REPLIES.askChangeReminder;
+      if (draft.candidateIds.length === 0) return REMINDER_REPLIES.askWhichReminder;
+      return this.reminderListText(userId, draft.candidateIds, today);
+    }
+    if (draft.kind === 'REMINDER') {
+      return REMINDER_REPLIES.askReminderTitle;
+    }
+    if (isAlertMarkDraft(draft)) {
+      if (draft.candidateIds.length === 0) return ALERT_REPLIES.whichAlert;
+      return this.alertListText(userId, draft.candidateIds);
+    }
+    if (draft.kind === 'FEEDBACK') {
+      return FEEDBACK_REPLIES.askMessage;
     }
     if (draft.kind === 'RECURRING') {
       if (draft.pendingField === 'description') return REPLIES.askDraftDescription;
@@ -4578,6 +5246,61 @@ export class ConversationService {
           { label: 'Nome', value: draft.title ? truncate(draft.title) : 'a informar' },
           { label: 'Data', value: draft.dueDate === null ? 'sem data' : taskDateLabel(draft.dueDate, taskToday) },
           ...reviewRows(draft.reviewReason),
+        ],
+      };
+    }
+
+    if (isReminderChangeDraft(draft)) {
+      const verb = draft.action === 'DELETE' ? 'Apagar' : 'Editar';
+      return {
+        ...base,
+        kind: 'REMINDER_CHANGE',
+        title: `${verb} lembrete`,
+        changeAction: draft.action,
+        pendingField: draft.pendingField,
+        rows: [{ label: 'Lembrete', value: draft.targetId === null ? 'a escolher' : 'escolhido' }],
+      };
+    }
+
+    if (draft.kind === 'REMINDER') {
+      const reminderToday = await this.todayYmd(session.userId, new Date());
+      return {
+        ...base,
+        kind: 'REMINDER',
+        title: 'Lembrete',
+        pendingField: draft.pendingField,
+        rows: [
+          { label: 'Nome', value: draft.title ? truncate(draft.title) : 'a informar' },
+          { label: 'Quando', value: reminderDateLabel(draft.ymd, reminderToday) },
+          ...reviewRows(draft.reviewReason),
+        ],
+      };
+    }
+
+    if (isAlertMarkDraft(draft)) {
+      return {
+        ...base,
+        kind: 'ALERT_MARK',
+        title: 'Alerta',
+        pendingField: draft.pendingField,
+        rows: [
+          {
+            label: 'Alertas',
+            value: draft.action === 'ALL' ? 'todos os não lidos' : draft.targetId === null ? 'a escolher' : 'escolhido',
+          },
+        ],
+      };
+    }
+
+    if (draft.kind === 'FEEDBACK') {
+      return {
+        ...base,
+        kind: 'FEEDBACK',
+        title: draft.type === 'BUG_REPORT' ? 'Relatório de bug' : 'Feedback',
+        pendingField: draft.pendingField,
+        rows: [
+          { label: 'Tipo', value: draft.type === 'BUG_REPORT' ? 'relatório de bug' : 'comentário' },
+          { label: 'Mensagem', value: draft.message ? truncate(draft.message) : 'a informar' },
         ],
       };
     }
@@ -4939,6 +5662,32 @@ const TASK_CHANGE_SELECT = {
   isRecurring: true,
   updatedAt: true,
 } as const;
+
+/** Campos lidos para candidatos, listas e prévias de lembrete (contrato 12.3). */
+const REMINDER_CHANGE_SELECT = {
+  id: true,
+  title: true,
+  status: true,
+  remindAt: true,
+  updatedAt: true,
+} as const;
+
+/** Linha de lembrete para o motor: o instante gravado passa como veio (a leitura de data é por fuso). */
+function toReminderCandidate(row: {
+  id: string;
+  title: string;
+  status: 'SCHEDULED' | 'SENT' | 'CANCELLED';
+  remindAt: Date;
+  updatedAt: Date;
+}): ReminderCandidate {
+  return {
+    id: row.id,
+    title: row.title,
+    status: row.status,
+    remindAt: row.remindAt,
+    updatedAt: row.updatedAt,
+  };
+}
 
 /** Linha de tarefa para o motor: dueDate (meia-noite UTC) vira 'AAAA-MM-DD' e o resto passa igual. */
 function toTaskCandidate(row: {
@@ -5407,7 +6156,7 @@ function isDiscardError(error: unknown): boolean {
 /** Texto do rascunho descartado por erro 4xx. Limite do plano usa a mensagem da própria exceção. */
 /** Confirmar uma ediçao sem nenhuma mudanca nao grava (contratos 8a e 8b): lançamento, meta ou reserva. */
 function isEditWithoutChanges(draft: unknown): boolean {
-  if (!isTransactionChangeDraft(draft) && !isTargetChangeDraft(draft) && !isTaskChangeDraft(draft)) {
+  if (!isTransactionChangeDraft(draft) && !isTargetChangeDraft(draft) && !isTaskChangeDraft(draft) && !isReminderChangeDraft(draft)) {
     return false;
   }
   return draft.action === 'EDIT' && draft.targetId !== null && Object.keys(draft.changes).length === 0;
@@ -5451,6 +6200,16 @@ function discardText(kind: DraftKind, error: unknown): string {
   if (kind === 'TASK' || kind === 'TASK_CHANGE') {
     // Tarefa sumiu ou o dominio recusou: mensagem conhecida passa; o resto e a da tarefa sumida (contrato 12.2).
     return error instanceof HttpException ? error.message : TASK_REPLIES.taskGone;
+  }
+  if (kind === 'REMINDER' || kind === 'REMINDER_CHANGE') {
+    // Lembrete sumiu ou o dominio recusou (contrato 12.3): mensagem conhecida passa; o resto e o do lembrete sumido.
+    return error instanceof HttpException ? error.message : REMINDER_REPLIES.reminderGone;
+  }
+  if (kind === 'ALERT_MARK') {
+    return error instanceof HttpException ? error.message : ALERT_REPLIES.alertGone;
+  }
+  if (kind === 'FEEDBACK') {
+    return error instanceof HttpException ? error.message : FEEDBACK_REPLIES.sendFailed;
   }
   if (kind === 'ENVELOPE') {
     // Nome repetido (corrida com a tela): o domínio devolve a mensagem conhecida; as demais recusas são genéricas.

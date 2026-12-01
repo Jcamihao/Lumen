@@ -48,7 +48,11 @@ export type DraftKind =
   | 'CATEGORY_CHANGE'
   | 'CARD_PICK'
   | 'TASK'
-  | 'TASK_CHANGE';
+  | 'TASK_CHANGE'
+  | 'REMINDER'
+  | 'REMINDER_CHANGE'
+  | 'ALERT_MARK'
+  | 'FEEDBACK';
 
 /**
  * Rascunho para a tela: valores formatados, sem ids internos alem de draftId/draftVersion.
@@ -87,6 +91,9 @@ export type PendingField =
   | 'transaction'
   | 'targetChoice'
   | 'taskChoice'
+  | 'reminderChoice'
+  | 'alertChoice'
+  | 'message'
   | 'change'
   | 'closingDay';
 
@@ -328,6 +335,55 @@ export interface TaskChangeDraft {
   reviewReason?: string;
 }
 
+/**
+ * Lembrete novo por conversa (contrato 12.3, D2). `ymd` é o dia ('AAAA-MM-DD', dia de quem fala) e a
+ * hora é sempre 09:00 no fuso do usuário — o bot não pergunta data. Título vem da frase ou de uma pergunta.
+ */
+export interface ReminderDraft {
+  kind: 'REMINDER';
+  title: string | null;
+  ymd: string;
+  pendingField: 'title' | null;
+  reviewReason?: string;
+}
+
+/**
+ * Editar ou apagar lembrete por conversa (contrato 12.3, D3). Mesma forma do TASK_CHANGE: só ids, alvo
+ * relido com id + userId, conflito de updatedAt; sem COMPLETE e sem "sem data".
+ */
+export interface ReminderChangeDraft {
+  kind: 'REMINDER_CHANGE';
+  action: 'EDIT' | 'DELETE';
+  candidateIds: string[];
+  targetId: string | null;
+  targetUpdatedAt: string | null;
+  changes: { title?: string; ymd?: string };
+  pendingField: 'reminderChoice' | 'change' | null;
+  reviewReason?: string;
+}
+
+/**
+ * Marcar alerta como lido (contrato 12.3, D5). ONE escolhe entre os não lidos que casam com a busca;
+ * ALL trava em `candidateIds` os não lidos do momento (alcance = os 20 listados pelo serviço).
+ */
+export interface AlertMarkDraft {
+  kind: 'ALERT_MARK';
+  action: 'ONE' | 'ALL';
+  candidateIds: string[];
+  targetId: string | null;
+  pendingField: 'alertChoice' | null;
+  reviewReason?: string;
+}
+
+/** Feedback/bug para o suporte (contrato 12.3, D7): vira SupportRequest com assunto deduzido da mensagem. */
+export interface FeedbackDraft {
+  kind: 'FEEDBACK';
+  type: 'FEEDBACK' | 'BUG_REPORT';
+  message: string | null;
+  pendingField: 'message' | null;
+  reviewReason?: string;
+}
+
 export type SessionDraft =
   | ExpenseOrIncomeDraft
   | GoalDraft
@@ -344,12 +400,22 @@ export type SessionDraft =
   | CategoryChangeDraft
   | CardPickDraft
   | TaskDraft
-  | TaskChangeDraft;
+  | TaskChangeDraft
+  | ReminderDraft
+  | ReminderChangeDraft
+  | AlertMarkDraft
+  | FeedbackDraft;
 
 /** Dados numericos para a tela (centavos). Presentes em INFO e DONE. */
 export interface ReplyData {
   balanceCents?: number;
   taskId?: string;
+  /** Lembrete criado/alterado/apagado (contrato 12.3). */
+  reminderId?: string;
+  /** Alerta marcado como lido (contrato 12.3). */
+  notificationId?: string;
+  /** SupportRequest enviado pelo bot (contrato 12.3). */
+  supportRequestId?: string;
   incomeCents?: number;
   expenseCents?: number;
   categories?: Array<{ name: string; amountCents: number }>;

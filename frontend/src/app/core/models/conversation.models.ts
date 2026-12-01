@@ -43,7 +43,11 @@ export type DraftKind =
   | 'CARD_RENAME'
   | 'CARD_CREATE'
   | 'TASK'
-  | 'TASK_CHANGE';
+  | 'TASK_CHANGE'
+  | 'REMINDER'
+  | 'REMINDER_CHANGE'
+  | 'ALERT_MARK'
+  | 'FEEDBACK';
 
 export type PendingField =
   | 'amount'
@@ -58,6 +62,9 @@ export type PendingField =
   | 'transaction'
   | 'targetChoice'
   | 'taskChoice'
+  | 'reminderChoice'
+  | 'alertChoice'
+  | 'message'
   | 'change'
   | 'card'
   | 'closingDay';

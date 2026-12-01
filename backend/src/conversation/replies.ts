@@ -89,6 +89,17 @@ export const REPLIES = {
     '• "criar tarefa pagar luz"\n' +
     '• "concluir tarefa pagar luz"\n' +
     '\n' +
+    '📣 Avisos\n' +
+    '• "meus lembretes"\n' +
+    '• "criar lembrete pagar luz"\n' +
+    '• "meus alertas"\n' +
+    '• "marcar todos os alertas"\n' +
+    '\n' +
+    '👤 Conta\n' +
+    '• "meu plano"\n' +
+    '• "feedback adorei o app"\n' +
+    '• "reportar bug o saldo não bate"\n' +
+    '\n' +
     '💡 Dica: errou algo? Diga cancelar a qualquer momento.',
   importReceipt:
     'Para importar uma nota, abra Importações e envie a foto ou o PDF. ' +
