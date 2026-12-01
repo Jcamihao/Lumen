@@ -167,6 +167,8 @@ import { RemindersService } from '../reminders/reminders.service';
 import { UpdateReminderDto } from '../reminders/dto/update-reminder.dto';
 import { NotificationsService } from '../notifications/notifications.service';
 import { SupportRequestsService } from '../support-requests/support-requests.service';
+import { InsightsService } from '../insights/insights.service';
+import { ForecastsService } from '../forecasts/forecasts.service';
 import { getPlan } from '../billing/plans.catalog';
 import {
   TX_CHANGE_MAX_CANDIDATES,
@@ -187,6 +189,22 @@ import {
   parseSearch,
 } from './transaction-change';
 import { CL_REPLIES, ChatCard, cleanCardTerm, isClearLimitDraft, matchCardsByTerm, parseLimitBody } from './credit-limit';
+import {
+  LACUNAS_REPLIES,
+  cardArchiveDoneText,
+  cardArchivePreviewText,
+  cardDefaultDoneText,
+  cardDefaultPreviewText,
+  forecastText,
+  goalPickOptionsText,
+  historyText,
+  insightsText,
+  recentText,
+  riskLabelPt,
+  withdrawDoneText,
+  withdrawPreviewText,
+  type HistoryRow,
+} from './lacunas-texts';
 import { CARD_EXPENSE_REPLIES, findCardPhrase, removeTokenRange } from './card-expense';
 import { CARD_READ_REPLIES, cardListText, namedCardText } from './card-read';
 import {
@@ -278,6 +296,10 @@ import {
   EnvelopeDraft,
   ExpenseOrIncomeDraft,
   GoalDraft,
+  GoalWithdrawDraft,
+  CardDefaultDraft,
+  CardArchiveDraft,
+  GoalPickDraft,
   InstallmentDraft,
   RecurringDraft,
   ReplyData,
@@ -327,6 +349,9 @@ const READ_INTENTS: Array<ReadIntent | 'credit_card'> = [
   'alerts',
   'my_plan',
   'plan_change',
+  'insights',
+  'forecast',
+  'recent_transactions',
 ];
 /** Janela de "o que vence" em dias, a partir de hoje no fuso do usuário (contrato D4). */
 const UPCOMING_WINDOW_DAYS = 30;
@@ -412,7 +437,12 @@ const FREQUENCY_ROW_LABEL = { WEEKLY: 'Semanal', MONTHLY: 'Mensal', YEARLY: 'Anu
 type PendingAnswer =
   | { status: 'UPDATED' }
   | { status: 'ASK'; outcome: ConversationOutcome; question: string; prefix?: string }
-  | { status: 'ERROR'; text: string };
+  | { status: 'ERROR'; text: string }
+  /**
+   * Escolha de leitura (12.4, D1): a resposta completa o pedido, nao ha o que confirmar.
+   * A sessao fecha e o texto sai como INFO (kind GOAL_PICK do historico de aportes).
+   */
+  | { status: 'CLOSE'; outcome: ConversationOutcome; text: string };
 
 /** Efeito da confirmação já gravado: texto e dados para a tela. */
 interface AppliedAction {
@@ -473,6 +503,8 @@ export class ConversationService {
     private readonly reminders: RemindersService,
     private readonly notifications: NotificationsService,
     private readonly supportRequests: SupportRequestsService,
+    private readonly insights: InsightsService,
+    private readonly forecasts: ForecastsService,
   ) {}
 
   /** Mensagem digitada (canal APP ou WhatsApp). Ordem de decisao: contrato secao 6 e motor. */
@@ -762,6 +794,20 @@ export class ConversationService {
     if (intent.intent === 'send_feedback') {
       return this.startFeedbackDraft({ input, feedbackType: intent.feedbackType, body: intent.body });
     }
+    if (intent.intent === 'goal_history') {
+      return this.startGoalHistory({ input, body: intent.body });
+    }
+    if (intent.intent === 'withdraw_goal') {
+      return this.startWithdrawDraft({ input, body: intent.body, text });
+    }
+    if (intent.intent === 'set_default_card') {
+      if (intent.body.trim() === '') return this.startLacunasCardPick({ input, purpose: 'SET_DEFAULT' });
+      return this.startCardActionDraft({ input, purpose: 'SET_DEFAULT', body: intent.body });
+    }
+    if (intent.intent === 'archive_card') {
+      if (intent.body.trim() === '') return this.startLacunasCardPick({ input, purpose: 'ARCHIVE' });
+      return this.startCardActionDraft({ input, purpose: 'ARCHIVE', body: intent.body });
+    }
     return this.runRead(input, intent, 'IDLE');
   }
 
@@ -1008,6 +1054,223 @@ export class ConversationService {
       pendingField: nextContributionPending(goal?.id ?? null, amountCents),
     };
     return this.saveNewDraft({ input, intent: 'contribute_goal', draft, today: draft.date });
+  }
+
+  /**
+   * Retirar de meta ativa (contrato 12.4, D3): espelho do aporte — mesmo parser de corpo, mesma
+   * escolha de meta. A guarda de saldo é do serviço (vira mensagem conhecida na confirmação).
+   */
+  private async startWithdrawDraft(args: { input: ConversationInput; body: string; text: string }): Promise<ConversationReply> {
+    const { input, body, text } = args;
+    const { userId, receivedAt } = input;
+    const parsed = parseContributionBody(body);
+    if (parsed.ok === false) {
+      await this.recordEvent(input, 'withdraw_goal', ConversationOutcome.ERROR);
+      return this.reply('ERROR', 'IDLE', amountErrorText(parsed.reason));
+    }
+
+    const active = await this.activeGoals(userId);
+    let { amountCents, name } = parsed;
+    let candidates = name !== null ? matchGoalByTitle(name, active) : active;
+    // "retirar viagem 200": valor depois do nome, só quando o nome inteiro não casa com meta nenhuma.
+    if (amountCents === null && name !== null && candidates.length === 0) {
+      const trailing = splitTrailingAmount(name);
+      if (trailing?.ok === false) {
+        await this.recordEvent(input, 'withdraw_goal', ConversationOutcome.ERROR);
+        return this.reply('ERROR', 'IDLE', amountErrorText(trailing.reason));
+      }
+      if (trailing?.ok === true) {
+        amountCents = trailing.amountCents;
+        name = trailing.name;
+        candidates = name !== null ? matchGoalByTitle(name, active) : active;
+      }
+    }
+    // Sem valor e sem meta que casa (ex.: "tirar o atraso") é conversa, não comando (espelha o aporte).
+    if (amountCents === null && name !== null && candidates.length === 0) {
+      return this.handleUnrecognized(input, text, false);
+    }
+    if (active.length === 0) {
+      await this.recordEvent(input, 'withdraw_goal', ConversationOutcome.ERROR);
+      return this.reply('ERROR', 'IDLE', REPLIES.noActiveGoals);
+    }
+    if (candidates.length === 0) {
+      await this.recordEvent(input, 'withdraw_goal', ConversationOutcome.ERROR);
+      return this.reply(
+        'ERROR',
+        'IDLE',
+        goalNotFoundText(active.slice(0, MAX_GOAL_OPTIONS).map((goal) => truncate(goal.title))),
+      );
+    }
+    const goal = candidates.length === 1 ? candidates[0] : null;
+    const draft: GoalWithdrawDraft = {
+      kind: 'GOAL_WITHDRAW',
+      goalId: goal?.id ?? null,
+      goalTitle: goal?.title ?? null,
+      amountCents,
+      goalOptions: goal ? [] : candidates.slice(0, MAX_GOAL_OPTIONS).map((candidate) => candidate.id),
+      pendingField: nextContributionPending(goal?.id ?? null, amountCents),
+    };
+    return this.saveNewDraft({ input, intent: 'withdraw_goal', draft, today: await this.todayYmd(userId, receivedAt) });
+  }
+
+  /**
+   * Histórico de aportes (contrato 12.4, D1): busca em TODAS as metas do dono (qualquer status —
+   * histórica serve também para meta concluída). Uma meta achada devolve INFO direto; várias viram
+   * escolha numerada (GOAL_PICK, espelho do CARD_PICK de leitura); nenhuma, a recusa do contrato.
+   */
+  private async startGoalHistory(args: { input: ConversationInput; body: string }): Promise<ConversationReply> {
+    const { input, body } = args;
+    const { userId } = input;
+    const all = await this.listGoals(userId);
+    if (all.length === 0) {
+      await this.recordEvent(input, 'goal_history', ConversationOutcome.ERROR);
+      return this.reply('ERROR', 'IDLE', 'Você não tem metas ainda. Crie a primeira em Menu → Metas → Criar meta.');
+    }
+    const term = body.trim();
+    const candidates = term === '' ? all : matchGoalByTitle(term, all);
+    if (candidates.length === 0) {
+      await this.recordEvent(input, 'goal_history', ConversationOutcome.ERROR);
+      return this.reply('ERROR', 'IDLE', LACUNAS_REPLIES.goalNotFound);
+    }
+    if (candidates.length === 1) {
+      await this.recordEvent(input, 'goal_history', ConversationOutcome.RECOGNIZED);
+      return this.infoReply(await this.goalHistoryText(userId, candidates[0]), {});
+    }
+    const shown = candidates.slice(0, MAX_GOAL_OPTIONS);
+    const draft: GoalPickDraft = {
+      kind: 'GOAL_PICK',
+      goalIds: shown.map((goal) => goal.id),
+      pendingField: 'goal',
+    };
+    return this.saveNewDraft({ input, intent: 'goal_history', draft, today: await this.todayYmd(userId, input.receivedAt) });
+  }
+
+  /** A escolha de meta do histórico (número na lista ou busca nova em todas as metas do dono). */
+  private async answerGoalPick(userId: string, draft: GoalPickDraft, value: string): Promise<PendingAnswer> {
+    const all = await this.listGoals(userId);
+    const normalized = normalize(value);
+    if (/^[1-5]$/.test(normalized)) {
+      const chosenId = draft.goalIds[Number(normalized) - 1];
+      const goal = chosenId === undefined ? undefined : all.find((candidate) => candidate.id === chosenId);
+      if (!goal) {
+        return { status: 'ASK', outcome: ConversationOutcome.UNRECOGNIZED, question: await this.goalPickText(userId, draft) };
+      }
+      return { status: 'CLOSE', outcome: ConversationOutcome.RECOGNIZED, text: await this.goalHistoryText(userId, goal) };
+    }
+    const chosen = matchGoalByTitle(value, all);
+    if (chosen.length === 0) {
+      return { status: 'ERROR', text: LACUNAS_REPLIES.goalNotFound };
+    }
+    if (chosen.length === 1) {
+      return { status: 'CLOSE', outcome: ConversationOutcome.RECOGNIZED, text: await this.goalHistoryText(userId, chosen[0]) };
+    }
+    const shown = chosen.slice(0, MAX_GOAL_OPTIONS);
+    draft.goalIds = shown.map((goal) => goal.id);
+    return { status: 'ASK', outcome: ConversationOutcome.RECOGNIZED, question: goalPickOptionsText(shown.map((goal) => truncate(goal.title))) };
+  }
+
+  private async goalPickText(userId: string, draft: GoalPickDraft): Promise<string> {
+    const all = await this.listGoals(userId);
+    return goalPickOptionsText(
+      draft.goalIds.map((id) => {
+        const goal = all.find((candidate) => candidate.id === id);
+        return goal ? truncate(goal.title) : 'indisponível';
+      }),
+    );
+  }
+
+  /** Os aportes como a tela os vê (GoalsService.listContributions): a visão do grupo é a do serviço. */
+  private async goalHistoryText(userId: string, goal: GoalSnap): Promise<string> {
+    const rows = (await this.goals.listContributions(userId, goal.id)) as Array<{
+      amount: number;
+      date: Date;
+      mine?: boolean;
+      contributorFirstName?: string | null;
+    }>;
+    const history: HistoryRow[] = rows.map((row) => ({
+      ymd: row.date.toISOString().slice(0, 10),
+      cents: Math.round(row.amount * 100),
+      mine: row.mine === true,
+      firstName: row.contributorFirstName ?? null,
+    }));
+    return historyText(truncate(goal.title), history);
+  }
+
+  /**
+   * Definir padrão / arquivar sem nome na frase (botões do menu, contrato 12.4, D2): um cartão só
+   * abre a prévia direto; vários, a mesma escolha numerada do 9b-3 (purpose novo no CARD_PICK).
+   */
+  private async startLacunasCardPick(args: { input: ConversationInput; purpose: 'SET_DEFAULT' | 'ARCHIVE' }): Promise<ConversationReply> {
+    const { input, purpose } = args;
+    const intent = purpose === 'SET_DEFAULT' ? 'set_default_card' : 'archive_card';
+    const cards = await this.activeCards(input.userId);
+    if (cards.length === 0) {
+      await this.recordEvent(input, intent, ConversationOutcome.ERROR);
+      return this.reply('ERROR', 'IDLE', CARD_READ_REPLIES.none);
+    }
+    if (cards.length === 1) {
+      return this.saveLacunasCardDraft({ input, purpose, card: cards[0] });
+    }
+    const draft: CardPickDraft = {
+      kind: 'CARD_PICK',
+      purpose,
+      cardIds: cards.map((card) => card.id),
+      cardId: null,
+      cardName: null,
+      pendingField: 'card',
+    };
+    return this.saveNewDraft({ input, intent, draft, today: await this.todayYmd(input.userId, input.receivedAt) });
+  }
+
+  /** Nome na frase: resolve nos ativos (contém normalizado, igual 9b). Um abre a prévia; vários, escolha; nenhum, a recusa com lista. */
+  private async startCardActionDraft(args: {
+    input: ConversationInput;
+    purpose: 'SET_DEFAULT' | 'ARCHIVE';
+    body: string;
+  }): Promise<ConversationReply> {
+    const { input, purpose, body } = args;
+    const intent = purpose === 'SET_DEFAULT' ? 'set_default_card' : 'archive_card';
+    const cards = await this.activeCards(input.userId);
+    if (cards.length === 0) {
+      await this.recordEvent(input, intent, ConversationOutcome.ERROR);
+      return this.reply('ERROR', 'IDLE', CARD_READ_REPLIES.none);
+    }
+    const term = cleanCardTerm(body);
+    const matches = matchCardsByTerm(cards, term);
+    if (matches.length === 0) {
+      await this.recordEvent(input, intent, ConversationOutcome.ERROR);
+      return this.reply('ERROR', 'IDLE', CARD_WRITE_REPLIES.notFound(term, cards.map((card) => card.name)));
+    }
+    if (matches.length === 1) {
+      return this.saveLacunasCardDraft({ input, purpose, card: matches[0] });
+    }
+    const draft: CardPickDraft = {
+      kind: 'CARD_PICK',
+      purpose,
+      cardIds: matches.map((card) => card.id),
+      cardId: null,
+      cardName: null,
+      pendingField: 'card',
+    };
+    return this.saveNewDraft({ input, intent, draft, today: await this.todayYmd(input.userId, input.receivedAt) });
+  }
+
+  private async saveLacunasCardDraft(args: {
+    input: ConversationInput;
+    purpose: 'SET_DEFAULT' | 'ARCHIVE';
+    card: ChatCard;
+  }): Promise<ConversationReply> {
+    const { input, purpose, card } = args;
+    const draft: CardDefaultDraft | CardArchiveDraft =
+      purpose === 'SET_DEFAULT'
+        ? { kind: 'CARD_DEFAULT', cardId: card.id, cardName: card.name, pendingField: null }
+        : { kind: 'CARD_ARCHIVE', cardId: card.id, cardName: card.name, pendingField: null };
+    return this.saveNewDraft({
+      input,
+      intent: purpose === 'SET_DEFAULT' ? 'set_default_card' : 'archive_card',
+      draft,
+      today: await this.todayYmd(input.userId, input.receivedAt),
+    });
   }
 
   /**
@@ -1472,6 +1735,15 @@ export class ConversationService {
         const setting = await this.prepareSetLimitDraft(userId, card);
         if ('errorText' in setting) return { status: 'ERROR', text: setting.errorText };
         replaceDraft(draft, setting.draft);
+        return { status: 'UPDATED' };
+      }
+      if (draft.purpose === 'SET_DEFAULT' || draft.purpose === 'ARCHIVE') {
+        // 12.4, D2: a escolha vira a prévia de sempre (confirmar aplica), no mesmo lugar.
+        const next: CardDefaultDraft | CardArchiveDraft =
+          draft.purpose === 'SET_DEFAULT'
+            ? { kind: 'CARD_DEFAULT', cardId: card.id, cardName: card.name, pendingField: null }
+            : { kind: 'CARD_ARCHIVE', cardId: card.id, cardName: card.name, pendingField: null };
+        replaceDraft(draft, next);
         return { status: 'UPDATED' };
       }
       const prepared = await this.prepareClearLimitDraft(userId, card);
@@ -2172,6 +2444,10 @@ export class ConversationService {
       // Marcar um alerta: número escolhe; texto vira busca nos não lidos (contrato 12.3, D5).
       return this.fillPendingField({ input, session, text });
     }
+    if (draftKind(pendingDraft) === 'GOAL_PICK' && !awaiting && (intent === null || /^\d/.test(text))) {
+      // Histórico de aportes (contrato 12.4, D1): número escolhe; texto vira busca nova em todas as metas do dono.
+      return this.fillPendingField({ input, session, text });
+    }
     if (draftKind(pendingDraft) === 'FEEDBACK' && pendingDraft.pendingField === 'message' && !awaiting && !intent) {
       // O texto livre do feedback (não casa comando) é a própria mensagem (contrato 12.3, D7).
       return this.fillPendingField({ input, session, text });
@@ -2236,6 +2512,12 @@ export class ConversationService {
       await this.recordEvent(input, session.intent, answer.outcome);
       return this.draftReply(session, today, { question: answer.question, prefix: answer.prefix });
     }
+    if (answer.status === 'CLOSE') {
+      // Escolha de leitura (12.4): nada a confirmar — a sessao morre e o texto sai como INFO.
+      await this.prisma.conversationSession.deleteMany({ where: { id: session.id, userId } });
+      await this.recordEvent(input, session.intent, answer.outcome);
+      return this.infoReply(answer.text, {});
+    }
 
     // Campo respondido: o motivo da revisão anterior já foi atendido e não pode ficar no cartão novo.
     delete (draft as { reviewReason?: string }).reviewReason;
@@ -2296,6 +2578,16 @@ export class ConversationService {
     }
     if (draft.kind === 'CONTRIBUTION') {
       return this.answerContribution(userId, draft, value);
+    }
+    if (draft.kind === 'GOAL_WITHDRAW') {
+      return this.answerWithdraw(userId, draft, value);
+    }
+    if (draft.kind === 'GOAL_PICK') {
+      return this.answerGoalPick(userId, draft, value);
+    }
+    if (draft.kind === 'CARD_DEFAULT' || draft.kind === 'CARD_ARCHIVE') {
+      // Rascunho sem campo: só confirmar ou cancelar.
+      return { status: 'ERROR', text: REPLIES.collectingReminder };
     }
     if (draft.kind === 'ENVELOPE') {
       return this.answerEnvelope(userId, draft, value);
@@ -2454,6 +2746,45 @@ export class ConversationService {
             const goal = pool.find((candidate) => candidate.id === id);
             return goal ? truncate(goal.title) : 'indisponível';
           })),
+        };
+      }
+      draft.goalId = chosen[0].id;
+      draft.goalTitle = chosen[0].title;
+      draft.goalOptions = [];
+      draft.pendingField = nextContributionPending(draft.goalId, draft.amountCents);
+      return { status: 'UPDATED' };
+    }
+    return { status: 'ERROR', text: REPLIES.collectingReminder };
+  }
+
+  /** Retirada (12.4, D3): mesma máquina do aporte — valor e meta, um ou ambos perguntados. */
+  private async answerWithdraw(userId: string, draft: GoalWithdrawDraft, value: string): Promise<PendingAnswer> {
+    if (draft.pendingField === 'amount') {
+      const amount = parseAmountPrefix(value);
+      if (amount.ok === false) {
+        return { status: 'ERROR', text: amountErrorText(amount.reason) };
+      }
+      draft.amountCents = amount.cents;
+      draft.pendingField = nextContributionPending(draft.goalId, draft.amountCents);
+      return { status: 'UPDATED' };
+    }
+    if (draft.pendingField === 'goal') {
+      const pool = await this.optionGoals(userId, draft.goalOptions);
+      const normalized = normalize(value);
+      const isNumber = /^[1-5]$/.test(normalized);
+      const numberedId = isNumber ? draft.goalOptions[Number(normalized) - 1] : undefined;
+      const numbered = pool.find((goal) => goal.id === numberedId);
+      const chosen = isNumber ? (numbered ? [numbered] : []) : matchGoalByTitle(value, pool);
+      if (chosen.length !== 1) {
+        return {
+          status: 'ASK',
+          outcome: ConversationOutcome.UNRECOGNIZED,
+          question: goalOptionsText(
+            draft.goalOptions.map((id) => {
+              const goal = pool.find((candidate) => candidate.id === id);
+              return goal ? truncate(goal.title) : 'indisponível';
+            }),
+          ),
         };
       }
       draft.goalId = chosen[0].id;
@@ -2740,6 +3071,18 @@ export class ConversationService {
     }
     if (draft.kind === 'CONTRIBUTION') {
       return this.applyContribution(userId, draft);
+    }
+    if (draft.kind === 'GOAL_WITHDRAW') {
+      return this.applyWithdraw(userId, draft);
+    }
+    if (draft.kind === 'CARD_DEFAULT') {
+      return this.applyCardDefault(userId, draft);
+    }
+    if (draft.kind === 'CARD_ARCHIVE') {
+      return this.applyCardArchive(userId, draft);
+    }
+    if (draft.kind === 'GOAL_PICK') {
+      throw new Error('escolha de meta nao se confirma');
     }
     if (draft.kind === 'ENVELOPE') {
       return this.applyEnvelope(userId, draft);
@@ -4309,6 +4652,40 @@ export class ConversationService {
     return this.infoReply(planUsageText(usage, getPlan(usage.plan).label), {});
   }
 
+  /** "meus insights" (12.4): mesmo serviço do GET /insights da tela — vazios, calcula na hora. */
+  private async insightsReply(userId: string): Promise<ConversationReply> {
+    const rows = await this.insights.list(userId);
+    return this.infoReply(
+      insightsText(rows.map((row) => ({ message: row.message, severity: String(row.severity) }))),
+      {},
+    );
+  }
+
+  /** "minha previsão" (12.4): a última ou calculada na hora (getCurrent nunca devolve vazio), como a tela. */
+  private async forecastReply(userId: string): Promise<ConversationReply> {
+    const forecast = await this.forecasts.getCurrent(userId);
+    const { timezone } = await this.prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { timezone: true } });
+    const referenceYmd = localToday(forecast.referenceDate, timezone).toISOString().slice(0, 10);
+    return this.infoReply(
+      forecastText(toCents(forecast.predictedBalance), referenceYmd, riskLabelPt(String(forecast.riskLevel))),
+      {},
+    );
+  }
+
+  /** "últimos lançamentos" (12.4): os 10 mais recentes do dono, linha igual à lista dos 15 do editar. */
+  private async recentTransactionsReply(userId: string): Promise<ConversationReply> {
+    const [rows, total] = await Promise.all([
+      this.prisma.transaction.findMany({
+        where: { userId },
+        select: TX_SELECT,
+        orderBy: [{ date: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
+        take: 10,
+      }),
+      this.prisma.transaction.count({ where: { userId } }),
+    ]);
+    return this.infoReply(recentText(rows.map(toTxCandidate), total), {});
+  }
+
   private async applyTransaction(userId: string, draft: ExpenseOrIncomeDraft, categoryName: string | null): Promise<AppliedAction> {
     const created = await this.transactions.create(userId, {
       type: draft.type,
@@ -4371,6 +4748,45 @@ export class ConversationService {
       }),
       data: { goalId: goal.id },
       resultRef: goal.id,
+    };
+  }
+
+  /** Retirada de meta (12.4, D3): saldo insuficiente e outras guardas são 4xx do serviço (viram a mensagem). */
+  private async applyWithdraw(userId: string, draft: GoalWithdrawDraft): Promise<AppliedAction> {
+    if (draft.goalId === null || draft.amountCents === null) {
+      throw new Error('rascunho de retirada incompleto');
+    }
+    const goal = (await this.goals.withdraw(userId, draft.goalId, {
+      amount: draft.amountCents / 100,
+    })) as SavedGoal;
+    return {
+      text: withdrawDoneText({
+        title: truncate(goal.title),
+        amountCents: draft.amountCents,
+        currentCents: toCents(goal.currentAmount),
+      }),
+      data: { goalId: goal.id },
+      resultRef: goal.id,
+    };
+  }
+
+  /** Definir padrão (12.4, D2): serviço da tela; o 409 de cartão arquivado passa como mensagem. */
+  private async applyCardDefault(userId: string, draft: CardDefaultDraft): Promise<AppliedAction> {
+    const receipt = await this.creditCards.makeDefault(userId, draft.cardId);
+    return {
+      text: cardDefaultDoneText(receipt.name),
+      data: { cardId: receipt.id },
+      resultRef: receipt.id,
+    };
+  }
+
+  /** Arquivar (12.4, D2): o serviço não desarquiva por aqui, e o padrão não arquiva (409 vira a mensagem). */
+  private async applyCardArchive(userId: string, draft: CardArchiveDraft): Promise<AppliedAction> {
+    const receipt = await this.creditCards.archive(userId, draft.cardId);
+    return {
+      text: cardArchiveDoneText(draft.cardName),
+      data: { cardId: receipt.id },
+      resultRef: receipt.id,
     };
   }
 
@@ -4539,6 +4955,12 @@ export class ConversationService {
         return this.planReply(userId);
       case 'plan_change':
         return this.reply('INFO', 'IDLE', PLAN_CHANGE_REDIRECT);
+      case 'insights':
+        return this.insightsReply(userId);
+      case 'forecast':
+        return this.forecastReply(userId);
+      case 'recent_transactions':
+        return this.recentTransactionsReply(userId);
       case 'help':
         return this.reply('HELP', 'IDLE', REPLIES.help);
       default:
@@ -4988,6 +5410,23 @@ export class ConversationService {
     if (draft.kind === 'CARD_PICK') {
       return CARD_WRITE_REPLIES.pickHeader;
     }
+    if (draft.kind === 'GOAL_WITHDRAW') {
+      const goal = await this.snapshotOf(session.userId, draft.goalId);
+      return withdrawPreviewText({
+        amountCents: draft.amountCents ?? 0,
+        goalTitle: truncate(goal?.title ?? draft.goalTitle ?? ''),
+        currentCents: goal?.currentCents ?? 0,
+      });
+    }
+    if (draft.kind === 'CARD_DEFAULT') {
+      return cardDefaultPreviewText(draft.cardName);
+    }
+    if (draft.kind === 'CARD_ARCHIVE') {
+      return cardArchivePreviewText(draft.cardName);
+    }
+    if (draft.kind === 'GOAL_PICK') {
+      return LACUNAS_REPLIES.historyQuestion;
+    }
     if (draft.kind === 'CATEGORY_CREATE') {
       return categoryCreateDraftText({ name: draft.name, type: draft.type });
     }
@@ -5101,6 +5540,23 @@ export class ConversationService {
         const goal = pool.find((candidate) => candidate.id === id);
         return goal ? truncate(goal.title) : 'indisponível';
       }));
+    }
+    if (draft.kind === 'GOAL_WITHDRAW') {
+      if (draft.pendingField === 'amount') {
+        return LACUNAS_REPLIES.askWithdrawAmount;
+      }
+      const pool = await this.optionGoals(userId, draft.goalOptions);
+      return goalOptionsText(draft.goalOptions.map((id) => {
+        const goal = pool.find((candidate) => candidate.id === id);
+        return goal ? truncate(goal.title) : 'indisponível';
+      }));
+    }
+    if (draft.kind === 'GOAL_PICK') {
+      return this.goalPickText(userId, draft);
+    }
+    if (draft.kind === 'CARD_DEFAULT' || draft.kind === 'CARD_ARCHIVE') {
+      // Sem campo: a prévia espera confirmar ou cancelar.
+      return REPLIES.collectingReminder;
     }
     if (draft.pendingField === 'amount') {
       return REPLIES.askAmount;
@@ -5484,6 +5940,38 @@ export class ConversationService {
       };
     }
 
+    if (draft.kind === 'GOAL_WITHDRAW') {
+      const goal = await this.snapshotOf(session.userId, draft.goalId);
+      return {
+        ...base,
+        kind: 'GOAL_WITHDRAW',
+        title: 'Retirar de meta',
+        pendingField: draft.pendingField,
+        rows: [
+          { label: 'Meta', value: this.contributionGoalLabel(draft, goal) },
+          { label: 'Valor', value: draft.amountCents === null ? 'a informar' : formatBrl(draft.amountCents) },
+        ],
+      };
+    }
+    if (draft.kind === 'CARD_DEFAULT' || draft.kind === 'CARD_ARCHIVE') {
+      return {
+        ...base,
+        kind: draft.kind,
+        title: draft.kind === 'CARD_DEFAULT' ? 'Cartão padrão' : 'Arquivar cartão',
+        pendingField: draft.pendingField,
+        rows: [{ label: 'Cartão', value: truncate(draft.cardName) }],
+      };
+    }
+    if (draft.kind === 'GOAL_PICK') {
+      return {
+        ...base,
+        kind: 'GOAL_PICK',
+        title: 'Histórico de aportes',
+        pendingField: draft.pendingField,
+        rows: [],
+      };
+    }
+
     const category = draft.categoryId
       ? (await this.prisma.financeCategory.findFirst({
           where: { id: draft.categoryId, userId: session.userId },
@@ -5514,8 +6002,8 @@ export class ConversationService {
     };
   }
 
-  /** Nome da meta do aporte com o guardado e o alvo quando a meta ainda existe. */
-  private contributionGoalLabel(draft: ContributionDraft, goal: GoalSnap | null): string {
+  /** Nome da meta do aporte ou da retirada com o guardado e o alvo quando a meta ainda existe. */
+  private contributionGoalLabel(draft: { goalTitle: string | null }, goal: GoalSnap | null): string {
     if (goal) {
       return goalLabel({ title: truncate(goal.title), currentCents: goal.currentCents, targetCents: goal.targetCents });
     }
@@ -5922,11 +6410,14 @@ function numberedOptions(draft: SessionDraft): string[] {
   if (isTaskChangeDraft(draft)) {
     return draft.pendingField === 'taskChoice' ? draft.candidateIds : [];
   }
-  if (draft.kind === 'GOAL' || draft.kind === 'ENVELOPE' || draft.kind === 'CREDIT_LIMIT' || draft.kind === 'RECURRING' || draft.kind === 'INSTALLMENT' || draft.kind === 'CARD_RENAME' || draft.kind === 'CARD_CREATE' || draft.kind === 'CATEGORY_CREATE' || draft.kind === 'CATEGORY_CHANGE' || draft.kind === 'CARD_PICK') {
+  if (draft.kind === 'GOAL' || draft.kind === 'ENVELOPE' || draft.kind === 'CREDIT_LIMIT' || draft.kind === 'RECURRING' || draft.kind === 'INSTALLMENT' || draft.kind === 'CARD_RENAME' || draft.kind === 'CARD_CREATE' || draft.kind === 'CATEGORY_CREATE' || draft.kind === 'CATEGORY_CHANGE' || draft.kind === 'CARD_PICK' || draft.kind === 'CARD_DEFAULT' || draft.kind === 'CARD_ARCHIVE') {
     return [];
   }
-  if (draft.kind === 'CONTRIBUTION') {
+  if (draft.kind === 'CONTRIBUTION' || draft.kind === 'GOAL_WITHDRAW') {
     return draft.pendingField === 'goal' ? draft.goalOptions : [];
+  }
+  if (draft.kind === 'GOAL_PICK') {
+    return draft.pendingField === 'goal' ? draft.goalIds : [];
   }
   if (draft.pendingField === 'card') return draft.cardOptions ?? [];
   return draft.pendingField === 'category' ? draft.categoryOptions : [];
@@ -6212,6 +6703,10 @@ function discardText(kind: DraftKind, error: unknown): string {
   if (kind === 'ALERT_MARK') {
     return error instanceof HttpException ? error.message : ALERT_REPLIES.alertGone;
   }
+  if (kind === 'GOAL_WITHDRAW' || kind === 'CARD_DEFAULT' || kind === 'CARD_ARCHIVE') {
+    // 12.4: as guardas do serviço (saldo insuficiente, padrão não arquiva, sumiu) passam como mensagem.
+    return error instanceof HttpException ? error.message : 'Não achei o alvo da operação. Nada foi gravado.';
+  }
   if (kind === 'FEEDBACK') {
     return error instanceof HttpException ? error.message : FEEDBACK_REPLIES.sendFailed;
   }
@@ -6427,7 +6922,7 @@ function violatedField(error: unknown, field: string): boolean {
   return true;
 }
 
-/** Item de vencimento já com valor em centavos (consulta upcoming_dues). */
+/** Item de venncimento já com valor em centavos (consulta upcoming_dues). */
 interface DueItem {
   date: string;
   label: string;

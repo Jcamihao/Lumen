@@ -64,6 +64,8 @@ export const REPLIES = {
     '• "como está o meu saldo?"\n' +
     '• "resumo do mês"\n' +
     '• "o que vence esta semana"\n' +
+    '• "meus insights"\n' +
+    '• "minha previsão"\n' +
     '\n' +
     '💸 Finanças\n' +
     '• "gastei 50 no mercado"\n' +
@@ -72,16 +74,21 @@ export const REPLIES = {
     '• "comprei um celular em 10x de 150"\n' +
     '• "gastos com mercado"\n' +
     '• "minhas categorias"\n' +
+    '• "últimos lançamentos"\n' +
     '\n' +
     '💳 Cartão\n' +
     '• "como está meu cartão?"\n' +
     '• "meus cartões"\n' +
     '• "definir limite do cartão 5000"\n' +
+    '• "definir nubank como padrão"\n' +
+    '• "arquivar cartão nubank"\n' +
     '\n' +
     '🎯 Metas\n' +
     '• "minhas metas"\n' +
     '• "coloquei 200 na minha caixinha"\n' +
     '• "criar meta viagem"\n' +
+    '• "retirar 200 da meta viagem"\n' +
+    '• "histórico de aportes da meta viagem"\n' +
     '\n' +
     '✅ Tarefas\n' +
     '• "minhas tarefas"\n' +

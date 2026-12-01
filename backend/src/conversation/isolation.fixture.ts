@@ -9,7 +9,7 @@
  * fica registrada em `world.calls` para os testes conferirem com que `userId` o motor chamou.
  */
 import { ConfigService } from '@nestjs/config';
-import { NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { ConversationService } from './conversation.service';
@@ -34,10 +34,10 @@ export const JID: Record<Who, string> = {
 };
 
 /** Dados que só a conta dona pode ver. Os testes procuram o "veneno" das outras contas em toda resposta. */
-export const SECRETS: Record<Who, { balance: string; goal: string; category: string; recurring: string; task: string; reminder: string; alert: string }> = {
-  A: { balance: '1.234,56', goal: 'Viagem Zeta', category: 'Mercado Zeta', recurring: 'Internet Zeta', task: 'Lavar o carro Zeta', reminder: 'Pagar água Zeta', alert: 'Fatura Zeta fechou' },
-  B: { balance: '7.777,77', goal: 'Moto Beta', category: 'Padaria Beta', recurring: 'Aluguel Beta', task: 'Pagar luz Beta', reminder: 'Renovar moto Beta', alert: 'Assinatura Beta renovada' },
-  C: { balance: '4.242,42', goal: 'Casa Gama', category: 'Farmacia Gama', recurring: 'Escola Gama', task: 'Regar as plantas Gama', reminder: 'Vacinagem Gama', alert: 'Backup Gama concluído' },
+export const SECRETS: Record<Who, { balance: string; goal: string; category: string; recurring: string; task: string; reminder: string; alert: string; insight: string }> = {
+  A: { balance: '1.234,56', goal: 'Viagem Zeta', category: 'Mercado Zeta', recurring: 'Internet Zeta', task: 'Lavar o carro Zeta', reminder: 'Pagar água Zeta', alert: 'Fatura Zeta fechou', insight: 'Segredo visto Zeta' },
+  B: { balance: '7.777,77', goal: 'Moto Beta', category: 'Padaria Beta', recurring: 'Aluguel Beta', task: 'Pagar luz Beta', reminder: 'Renovar moto Beta', alert: 'Assinatura Beta renovada', insight: 'Segredo visto Beta' },
+  C: { balance: '4.242,42', goal: 'Casa Gama', category: 'Farmacia Gama', recurring: 'Escola Gama', task: 'Regar as plantas Gama', reminder: 'Vacinagem Gama', alert: 'Backup Gama concluído', insight: 'Segredo visto Gama' },
 };
 
 function opMatches(actual: unknown, op: string, value: unknown): boolean {
@@ -116,6 +116,9 @@ export class World {
   reminders: Row[] = [];
   notifications: Row[] = [];
   supportRequests: Row[] = [];
+  /** Insights e previsoes por dono (12.4): o bot so ve os do proprio. */
+  insights: Row[] = [];
+  forecasts: Row[] = [];
   ceilings: Record<string, number> = {};
   timezones: Record<string, string> = {};
   /** Chamadas aos servicos de dominio: { method, userId }. */
@@ -234,6 +237,7 @@ export class World {
         const row = this.transactions.find((tx) => matches(tx, where));
         return row ? clone(this.transactionView(row)) : null;
       }),
+      count: jest.fn(async ({ where }: { where: Row }) => this.transactions.filter((tx) => matches(tx, where)).length),
       groupBy: jest.fn(async ({ where }: { where: Row }) => {
         const sums = new Map<string | null, number>();
         for (const row of this.transactions.filter((tx) => matches(tx, where))) {
@@ -410,6 +414,32 @@ export class World {
         goal.currentAmount = Number(goal.currentAmount) + dto.amount;
         this.transactions.push({ id: randomUUID(), userId, type: 'TRANSFER', amount: dto.amount, linkedGoalId: id });
         return this.goalRow(goal);
+      }),
+      /** Retirar (12.4): guardas do serviço real — dono (404) e saldo (400). */
+      withdraw: jest.fn(async (userId: string, id: string, dto: Row) => {
+        this.track('goals.withdraw', userId, true);
+        const goal = this.goals.find((row) => row.id === id && row.userId === userId);
+        if (!goal) throw new NotFoundException('Meta nao encontrada.');
+        if (dto.amount > Number(goal.currentAmount)) throw new BadRequestException('Saldo insuficiente nesta meta.');
+        goal.currentAmount = Number(goal.currentAmount) - dto.amount;
+        return this.goalRow(goal);
+      }),
+      /** Histórico (12.4): só meta do dono (404 igual ao serviço); aportes com a visão do serviço. */
+      listContributions: jest.fn(async (userId: string, id: string) => {
+        this.track('goals.listContributions', userId);
+        const goal = this.goals.find((row) => row.id === id && row.userId === userId);
+        if (!goal) throw new NotFoundException('Meta nao encontrada.');
+        return this.transactions
+          .filter((row) => row.linkedGoalId === id)
+          .map((row) => ({
+            id: row.id,
+            description: row.description ?? 'Aporte',
+            amount: Number(row.amount),
+            date: row.date instanceof Date ? row.date : new Date(row.date ?? '2026-11-10'),
+            type: row.type ?? 'INCOME',
+            mine: row.userId === userId,
+            contributorFirstName: row.userId === userId ? null : 'Bia',
+          }));
       }),
     },
     envelopes: {
@@ -589,6 +619,26 @@ export class World {
         return clone(row);
       }),
     },
+    /** Insights (12.4): list(userId) so devolve linhas do dono (o servico real filtra no where). */
+    insights: {
+      list: jest.fn(async (userId: string) => {
+        this.track('insights.list', userId);
+        return this.insights.filter((row) => row.userId === userId).map(clone);
+      }),
+      refreshForUser: jest.fn(async (userId: string) => {
+        this.track('insights.refreshForUser', userId);
+        return this.insights.filter((row) => row.userId === userId).map(clone);
+      }),
+    },
+    /** Previsao (12.4): getCurrent nunca devolve vazio no servico real; aqui so a linha do dono. */
+    forecasts: {
+      getCurrent: jest.fn(async (userId: string) => {
+        this.track('forecasts.getCurrent', userId);
+        const row = this.forecasts.filter((r) => r.userId === userId).at(-1);
+        if (!row) throw new Error('sem previsao');
+        return clone(row);
+      }),
+    },
   };
 
   /** Escritas feitas pelo dominio, de qualquer conta. */
@@ -723,6 +773,9 @@ export function seedWorld(): World {
       isRead: false,
       createdAt: new Date('2026-11-15T09:00:00.000Z'),
     });
+    /** Insights e previsao por dono (12.4): leitura do bot so mostra os do proprio. */
+    world.insights.push({ id: `ins-${who}`, userId, message: secret.insight, severity: 'WARNING', createdAt: new Date('2026-11-14T09:00:00.000Z') });
+    world.forecasts.push({ id: `fc-${who}`, userId, predictedBalance: p.income - p.expense, riskLevel: 'LOW', referenceDate: new Date('2026-11-30T12:00:00.000Z') });
   }
   world.cards.push(
     { id: 'cr-A-nubank', userId: USER_ID.A, name: 'Nubank', isDefault: true, archivedAt: null, closingDay: 5, dueDay: 12 },
@@ -767,6 +820,9 @@ export function buildEngine(world: World, writesEnabled = true, telegramWritesEn
     (s as Row).reminders as unknown as Deps[14],
     (s as Row).notifications as unknown as Deps[15],
     (s as Row).supportRequests as unknown as Deps[16],
+    // 12.4: insights e previsao com fakes filtrados por dono no proprio fixture (D8 do contrato).
+    s.insights as unknown as Deps[17],
+    s.forecasts as unknown as Deps[18],
   );
   return { service, settings };
 }

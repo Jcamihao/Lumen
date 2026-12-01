@@ -47,7 +47,11 @@ export type DraftKind =
   | 'REMINDER'
   | 'REMINDER_CHANGE'
   | 'ALERT_MARK'
-  | 'FEEDBACK';
+  | 'FEEDBACK'
+  | 'GOAL_WITHDRAW'
+  | 'CARD_DEFAULT'
+  | 'CARD_ARCHIVE'
+  | 'GOAL_PICK';
 
 export type PendingField =
   | 'amount'

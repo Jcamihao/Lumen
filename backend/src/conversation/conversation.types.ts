@@ -52,7 +52,11 @@ export type DraftKind =
   | 'REMINDER'
   | 'REMINDER_CHANGE'
   | 'ALERT_MARK'
-  | 'FEEDBACK';
+  | 'FEEDBACK'
+  | 'GOAL_WITHDRAW'
+  | 'CARD_DEFAULT'
+  | 'CARD_ARCHIVE'
+  | 'GOAL_PICK';
 
 /**
  * Rascunho para a tela: valores formatados, sem ids internos alem de draftId/draftVersion.
@@ -204,7 +208,7 @@ export interface CardCreateDraft {
  */
 export interface CardPickDraft {
   kind: 'CARD_PICK';
-  purpose: 'CLEAR_LIMIT' | 'SET_LIMIT' | 'RENAME';
+  purpose: 'CLEAR_LIMIT' | 'SET_LIMIT' | 'RENAME' | 'SET_DEFAULT' | 'ARCHIVE';
   cardIds: string[];
   cardId: string | null;
   cardName: string | null;
@@ -384,10 +388,52 @@ export interface FeedbackDraft {
   reviewReason?: string;
 }
 
+/**
+ * Retirar de meta (12.4, D3): espelho do aporte — alvo e valor, um ou ambos perguntados.
+ * O apply passa pelo GoalsService.withdraw da tela; as guardas dele (saldo etc.) viram a mensagem.
+ */
+export interface GoalWithdrawDraft {
+  kind: 'GOAL_WITHDRAW';
+  goalId: string | null;
+  /** Para mostrar; o id é a fonte da verdade. */
+  goalTitle: string | null;
+  amountCents: number | null;
+  /** Ids de metas oferecidas quando a escolha é ambígua (max 5). */
+  goalOptions: string[];
+  pendingField: 'amount' | 'goal' | null;
+}
+
+/** Definir cartão padrão (12.4, D2): escolha resolvida na abertura; confirmar aplica. */
+export interface CardDefaultDraft {
+  kind: 'CARD_DEFAULT';
+  cardId: string;
+  cardName: string;
+  pendingField: null;
+}
+
+/** Arquivar cartão (12.4, D2): nada é apagado; o bot não desarquiva (o aviso vai na prévia). */
+export interface CardArchiveDraft {
+  kind: 'CARD_ARCHIVE';
+  cardId: string;
+  cardName: string;
+  pendingField: null;
+}
+
+/**
+ * Escolha de meta para leitura de histórico (12.4, D1): número ou nova busca; a escolha
+ * devolve INFO e fecha a sessão (status CLOSE) — não é rascunho de gravação.
+ */
+export interface GoalPickDraft {
+  kind: 'GOAL_PICK';
+  goalIds: string[];
+  pendingField: 'goal';
+}
+
 export type SessionDraft =
   | ExpenseOrIncomeDraft
   | GoalDraft
   | ContributionDraft
+  | GoalWithdrawDraft
   | EnvelopeDraft
   | CreditLimitDraft
   | RecurringDraft
@@ -404,7 +450,10 @@ export type SessionDraft =
   | ReminderDraft
   | ReminderChangeDraft
   | AlertMarkDraft
-  | FeedbackDraft;
+  | FeedbackDraft
+  | CardDefaultDraft
+  | CardArchiveDraft
+  | GoalPickDraft;
 
 /** Dados numericos para a tela (centavos). Presentes em INFO e DONE. */
 export interface ReplyData {

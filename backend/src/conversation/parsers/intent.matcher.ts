@@ -23,6 +23,9 @@ export type ReadIntent =
   | 'alerts'
   | 'my_plan'
   | 'plan_change'
+  | 'insights'
+  | 'forecast'
+  | 'recent_transactions'
   | 'help';
 
 /**
@@ -85,6 +88,23 @@ const AVISOS_READ_PHRASES: Array<{ intent: ReadIntent; phrases: string[] }> = [
   },
 ];
 
+/**
+ * Consultas das lacunas (contrato 12.4, D1): mesmos "curto com sobra". "meus avisos" nao entra aqui
+ * de proposito — pertence aos alertas desde a 12.3; insights responde por "meus insights" e variants
+ * proprias.
+ */
+const LACUNAS_READ_PHRASES: Array<{ intent: ReadIntent; phrases: string[] }> = [
+  {
+    intent: 'insights',
+    phrases: ['meus insights', 'o que o lumen viu', 'o que o lumen andou vendo', 'listar insights'],
+  },
+  {
+    intent: 'forecast',
+    phrases: ['minha previsao', 'previsao', 'previsao do saldo', 'como vai fechar o mes', 'como fecha o mes'],
+  },
+  { intent: 'recent_transactions', phrases: ['ultimos lancamentos', 'meus ultimos lancamentos', 'lancamentos recentes'] },
+];
+
 export type IntentMatch =
   | { intent: ReadIntent }
   | { intent: 'import_receipt' }
@@ -121,7 +141,13 @@ export type IntentMatch =
   | { intent: 'edit_reminder' | 'delete_reminder'; body: string }
   | { intent: 'mark_alert'; body: string }
   | { intent: 'mark_all_alerts' }
-  | { intent: 'send_feedback'; feedbackType: 'FEEDBACK' | 'BUG_REPORT'; body: string };
+  | { intent: 'send_feedback'; feedbackType: 'FEEDBACK' | 'BUG_REPORT'; body: string }
+  // Lacunas do bot (contrato 12.4): histórico exige contexto de aporte; retirar espelha o aporte;
+  // definir padrão exige a palavra "padrão"; arquivar usa o verbo inédito.
+  | { intent: 'goal_history'; body: string }
+  | { intent: 'withdraw_goal'; body: string }
+  | { intent: 'set_default_card'; body: string }
+  | { intent: 'archive_card'; body: string };
 
 const EXPENSE_VERBS = ['gastei', 'paguei', 'comprei'];
 
@@ -163,6 +189,9 @@ export function matchIntent(rawText: string): IntentMatch | null {
   const alertWrite = matchAlertWrite(raw, tokens, words);
   if (alertWrite) return alertWrite;
 
+  const lacunasWrite = matchLacunasWrite(raw, tokens, words);
+  if (lacunasWrite) return lacunasWrite;
+
   const feedbackWrite = matchFeedbackWrite(raw, tokens, words);
   if (feedbackWrite) return feedbackWrite;
 
@@ -200,6 +229,8 @@ export function matchIntent(rawText: string): IntentMatch | null {
   if (taskRead) return taskRead;
   const avisosRead = matchFromPhraseTable(AVISOS_READ_PHRASES, raw, phrase);
   if (avisosRead) return avisosRead;
+  const lacunasRead = matchFromPhraseTable(LACUNAS_READ_PHRASES, raw, phrase);
+  if (lacunasRead) return lacunasRead;
   if (LIST_CARD_PHRASES.includes(phrase)) return { intent: 'list_cards' };
   const cardRead = matchCardRead(raw, tokens, words);
   if (cardRead) return cardRead;
@@ -472,6 +503,69 @@ function matchAlertWrite(raw: string, tokens: string[], words: string[]): Intent
     rest = rest.slice(0, -1);
   }
   return { intent: 'mark_alert', body: rest.join(' ').trim() };
+}
+
+/**
+ * Lacunas do bot (contrato 12.4, D1–D3): historico de aportes, retirada de meta, definir cartao
+ * padrao e arquivar cartao. Vem antes das regras de meta e despesa: "retirar" nao e verbo de aporte,
+ * e "tirar limite" ja foi capturado pela limpeza de teto la em cima. Historico EXIGE o contexto de
+ * aporte/meta ("historico de gastos" fica com o corpo e o motor decide, como pede o contrato).
+ */
+const HISTORY_HEAD_PHRASES = [
+  'historico de aportes',
+  'historico da meta',
+  'historico de',
+  'aportes da meta',
+  'aportes na meta',
+  'quem guardou',
+];
+/** Ligadores que sobram na frente do corpo do histórico ("da meta viagem" -> "viagem"). */
+const HISTORY_BODY_SKIP = new Set(['de', 'da', 'do', 'das', 'dos', 'na', 'no', 'o', 'a', 'para', 'pra', 'meta', 'cofrinho', 'caixinha']);
+const WITHDRAW_VERBS = new Set(['retirar', 'retirei', 'retire', 'tirar', 'tirei', 'tire', 'sacar', 'saquei', 'saque']);
+const DEFAULT_SET_VERBS = new Set(['definir', 'defina', 'defino', 'tornar', 'torne', 'quero', 'usar']);
+const DEFAULT_READ_WORDS = new Set(['qual', 'quais', 'ver', 'vejo', 'mostrar', 'mostra', 'saber', 'listar']);
+const ARCHIVE_VERBS = new Set(['arquivar', 'arquiva', 'arquive']);
+/** Sobram no corpo dos cartoes: "arquivar o cartao nubank" -> "nubank". */
+const CARD_BODY_SKIP = new Set(['o', 'a', 'os', 'as', 'um', 'uma', 'cartao', 'padrao', 'como', 'sendo', 'para', 'pra', 'meu', 'minha', 'do', 'da', 'de', 'na', 'no']);
+
+function matchLacunasWrite(raw: string, tokens: string[], words: string[]): IntentMatch | null {
+  if (raw.length > RAW_MAX_CHARS || raw.includes('?')) return null;
+  const phrase = words.join(' ');
+
+  for (const head of HISTORY_HEAD_PHRASES) {
+    if (!startsWithPhrase(phrase, head)) continue;
+    let rest = tokens.slice(head.split(' ').length);
+    while (rest.length > 0 && HISTORY_BODY_SKIP.has(normalizeWord(rest[0]))) rest = rest.slice(1);
+    return { intent: 'goal_history', body: rest.join(' ').trim() };
+  }
+
+  if (WITHDRAW_VERBS.has(words[0])) {
+    // "tirar limite/teto" e limpar o teto do cartao (limpeza de ciclo) — nao e retirada de meta.
+    if (tokens.length > 1 && ['limite', 'teto'].includes(words[1])) return null;
+    if (tokens.length > GOAL_COMMAND_MAX_WORDS) return null;
+    return { intent: 'withdraw_goal', body: tokens.slice(1).join(' ').trim() };
+  }
+
+  if (ARCHIVE_VERBS.has(words[0]) && tokens.length - 1 <= FINANCE_READ_MAX_EXTRA_WORDS + 2) {
+    const body = tokens
+      .slice(1)
+      .filter((token) => !CARD_BODY_SKIP.has(normalizeWord(token)))
+      .join(' ')
+      .trim();
+    return { intent: 'archive_card', body };
+  }
+
+  // Definir padrao EXIGE a palavra "padrao": "cartao nubank" sozinho continua sendo a leitura da 9b-2.
+  if (DEFAULT_SET_VERBS.has(words[0]) && words.includes('padrao') && !words.some((word) => DEFAULT_READ_WORDS.has(word))) {
+    if (tokens.length > GOAL_COMMAND_MAX_WORDS) return null;
+    const body = tokens
+      .filter((token, index) => index > 0 && !CARD_BODY_SKIP.has(normalizeWord(token)))
+      .join(' ')
+      .trim();
+    return { intent: 'set_default_card', body };
+  }
+
+  return null;
 }
 
 /**
