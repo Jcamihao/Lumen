@@ -39,11 +39,11 @@ describe('arvore do menu', () => {
     }
   });
 
-  it('raiz e o menu inicial com as seis areas do contrato (12.2 ligou Tarefas); Avisos e Conta ficam fora', () => {
+  it('raiz e o menu inicial com as oito areas do contrato (12.3 ligou Avisos e Conta); Ajuda por ultimo', () => {
     expect(MENU_ROOT.id).toBe(MENU_ROOT_ID);
-    expect(listChildren(MENU_ROOT_ID).map((node) => node.id)).toEqual(['inicio', 'financas', 'cartao', 'metas', 'tarefas', 'ajuda']);
+    expect(listChildren(MENU_ROOT_ID).map((node) => node.id)).toEqual(['inicio', 'financas', 'cartao', 'metas', 'tarefas', 'avisos', 'conta', 'ajuda']);
     const titles = [MENU_ROOT, ...leaves(MENU_ROOT)].map((node) => node.title.replace(/^\S+\s/, ''));
-    for (const forbidden of ['Avisos', 'Conta', 'Selah', 'Configurações']) {
+    for (const forbidden of ['Selah', 'Configurações']) {
       expect(titles).not.toContain(forbidden);
     }
   });

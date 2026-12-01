@@ -252,6 +252,10 @@ describe('ConversationService', () => {
       financeCategories as unknown as Deps[12],
       // 12.2: tarefas não são exercitadas neste spec; o mock só fecha o construtor.
       { create: jest.fn(), update: jest.fn(), remove: jest.fn() } as unknown as Deps[13],
+      // 12.3: lembretes/alertas/feedback idem — os specs do ramo têm harness próprio.
+      { create: jest.fn(), update: jest.fn(), remove: jest.fn(), list: jest.fn(async () => []) } as unknown as Deps[14],
+      { list: jest.fn(async () => []), markAsRead: jest.fn(async () => ({})) } as unknown as Deps[15],
+      { create: jest.fn(), list: jest.fn(async () => []) } as unknown as Deps[16],
     );
   });
 
