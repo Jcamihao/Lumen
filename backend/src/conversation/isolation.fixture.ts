@@ -188,6 +188,17 @@ export class World {
         targets.forEach((row) => Object.assign(row, data));
         return { count: targets.length };
       }),
+      // 12.5: contagem de uso por intencao (preferencias do menu). So o shape que o motor usa;
+      // qualquer outro lanca erro, para um groupBy novo nunca passar fingindo ser o do menu.
+      groupBy: jest.fn(async ({ by, where }: { by: string[]; where: Row }) => {
+        if (by.length !== 1 || by[0] !== 'intent') throw new Error(`groupBy inesperado: ${JSON.stringify(by)}`);
+        const counts = new Map<string, number>();
+        for (const row of this.events.filter((event) => matches(event, where))) {
+          if (typeof row.intent !== 'string') continue;
+          counts.set(row.intent, (counts.get(row.intent) ?? 0) + 1);
+        }
+        return [...counts.entries()].map(([intent, n]) => ({ intent, _count: { _all: n } }));
+      }),
     },
     creditCard: {
       findMany: jest.fn(async ({ where }: { where: Row }) => clone(this.cards.filter((row) => matches(row, where)))),

@@ -58,6 +58,7 @@ import {
 } from './parsers/goal.parser';
 import { normalize } from './parsers/normalize';
 import { MENU_ROOT, MENU_ROOT_ID } from './menu/menu.tree';
+import { usageKeysOf } from './menu/menu.usage';
 import { getMenuNode } from './menu/menu.tree.queries';
 import { ExitKind, exitKindOf, isGreeting } from './menu/exit-words';
 import { greetingFor } from './menu/greeting';
@@ -626,7 +627,28 @@ export class ConversationService {
     const intent = node.id === MENU_ROOT_ID ? 'menu_open' : `menu_nav:${node.id}`;
     await this.recordEventRaw({ userId: input.userId, channel: input.channel, messageId: input.messageId, intent, outcome: ConversationOutcome.RECOGNIZED });
     const greeting = node.id === MENU_ROOT_ID ? await this.greetingOf(input.userId, input.receivedAt) : undefined;
-    return { ...this.reply('MENU', this.stateView(session), menuText(node, greeting)), menu: menuViewOf(node, greeting) };
+    const counts = await this.menuUsageCounts(input.userId, node);
+    return { ...this.reply('MENU', this.stateView(session), menuText(node, greeting, counts)), menu: menuViewOf(node, greeting, counts) };
+  }
+
+  /**
+   * Preferencias por usuario (12.5, contrato 2026-12-01): quantas vezes o dono usou cada opcao do
+   * no aberto, contadas nos eventos que JA existem (chave por opcao em menu.usage). Um groupBy por
+   * render, filtrado pelo dono e pelas chaves da arvore; qualquer erro devolve mapa vazio e o menu
+   * sai na ordem da arvore — a preferenca nunca quebra o menu.
+   */
+  private async menuUsageCounts(userId: string, node: MenuNode): Promise<Map<string, number>> {
+    const keys = usageKeysOf(node);
+    try {
+      const rows = await this.prisma.conversationEvent.groupBy({
+        by: ['intent'],
+        where: { userId, intent: { in: keys } },
+        _count: { _all: true },
+      });
+      return new Map(rows.filter((row) => row.intent !== null).map((row) => [row.intent as string, row._count._all]));
+    } catch {
+      return new Map();
+    }
   }
 
   /** Folha de instrucao: a frase pronta para digitar. Nao grava nada. */
@@ -645,14 +667,16 @@ export class ConversationService {
   private async leaveDraft(userId: string, session: SessionRow, messageId: string, receivedAt: Date): Promise<ConversationReply> {
     const cancelled = await this.cancelSession(userId, session, messageId);
     const greeting = await this.greetingOf(userId, receivedAt);
-    return { ...cancelled, text: `${cancelled.text}\n\n${menuText(MENU_ROOT, greeting)}`, menu: { ...menuViewOf(MENU_ROOT, greeting), lead: cancelled.text } };
+    const counts = await this.menuUsageCounts(userId, MENU_ROOT);
+    return { ...cancelled, text: `${cancelled.text}\n\n${menuText(MENU_ROOT, greeting, counts)}`, menu: { ...menuViewOf(MENU_ROOT, greeting, counts), lead: cancelled.text } };
   }
 
   /** Saida sem rascunho: "voltar"/"menu" mostram o menu; cancelar sem nada aberto avisa antes. */
   private async leaveWithoutDraft(input: ConversationInput, kind: ExitKind): Promise<ConversationReply> {
     await this.recordEvent(input, 'menu_open', ConversationOutcome.RECOGNIZED);
     const greeting = await this.greetingOf(input.userId, input.receivedAt);
-    const menu = { ...this.reply('MENU', 'IDLE', menuText(MENU_ROOT, greeting)), menu: menuViewOf(MENU_ROOT, greeting) };
+    const counts = await this.menuUsageCounts(input.userId, MENU_ROOT);
+    const menu = { ...this.reply('MENU', 'IDLE', menuText(MENU_ROOT, greeting, counts)), menu: menuViewOf(MENU_ROOT, greeting, counts) };
     return kind === 'CANCEL'
       ? { ...menu, text: `${MENU_REPLIES.nothingToCancel}\n\n${menu.text}`, menu: { ...menu.menu, lead: MENU_REPLIES.nothingToCancel } }
       : menu;
