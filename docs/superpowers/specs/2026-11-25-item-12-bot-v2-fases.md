@@ -12,7 +12,7 @@ Criado em 2026-11-25. Contrato: docs/superpowers/specs/2026-11-25-conversa-contr
 | 12.2 | Tarefas no bot: criar, listar, concluir, editar, apagar | 12.1 | FEITA (v1.27.0, 6e0673f) |
 | 12.3 | Avisos (lembretes e alertas) e Conta (plano so consulta, feedback) | 12.1 | FEITA (v1.28.0, 7c62ad0) |
 | 12.4 | Lacunas: Inicio (insights, previsao), Financas (categorias, lancamentos recentes), Cartao (padrao, arquivar), Metas (retirar, historico de aportes) | 12.1 | FEITA (v1.29.0; contrato 2026-12-01-conversa-contrato-item-12-4.md; parte Financas das categorias ja tinha vindo na 12.1c) |
-| 12.5 | Preferencias por usuario: contador usuario+intencao (sem texto) ordena os botoes | 12.1 | a fazer |
+| 12.5 | Preferencias por usuario: contador usuario+intencao (sem texto) ordena os botoes | 12.1 | FEITA (v1.30.0; contrato 2026-12-01-conversa-contrato-item-12-5.md; contagem agregada dos eventos existentes, sem tabela nova) |
 | 12.6 | Curadoria manual: consentimento, texto mascarado, retencao, exclusao LGPD, tela admin | decisoes da fase 4 (texto, consentimento, 180 dias) | bloqueada pelo dono |
 | 12.7 | Selah: provedor de embeddings, SQLite (catalogo + exemplos aprovados), POST /classify, /examples, /embeddings; atualizar handoff do Selah (excecao ao "stateless") | 12.6 (exemplos), contrato Selah | a fazer (repo SelahIA) |
 | 12.8 | Lumen: cliente do Selah, faixas de similaridade (0,85 inicial), botoes "Voce quis dizer: X?", aprendizado com a resposta | 12.6, 12.7 | a fazer (ML fora do Lumen — decisao do dono 2026-12-01, HANDOFF §9; confirmar com o dono se sai do roadmap antes de investir) |
