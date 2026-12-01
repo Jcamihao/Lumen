@@ -1323,3 +1323,64 @@ describe('14. lacunas no bot (12.4): insight, previsao, lancamentos, historico, 
     expect(defaultDraft).toBeDefined();
   });
 });
+
+describe('15. preferencias do menu (12.5): a ordem segue o uso do proprio dono', () => {
+  let world: World;
+  let engine: Engine;
+
+  beforeEach(() => {
+    jest.useFakeTimers({ now: T0 });
+    world = seedWorld();
+    engine = buildEngine(world, true);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  const click = (who: Who, nodeId: string) =>
+    engine.service.handleMenuAction({ userId: USER_ID[who], channel: 'APP', messageId: randomUUID(), nodeId, receivedAt: new Date() });
+  const say = (who: Who, text: string) =>
+    engine.service.handleMessage({ userId: USER_ID[who], channel: 'APP', messageId: randomUUID(), text, receivedAt: new Date() });
+
+  it('A usa financas muito e ve a area em cima; B e C continuam na ordem da arvore', async () => {
+    await click('A', 'financas');
+    await click('A', 'financas');
+    for (const who of WHO) {
+      const raiz = await click(who, 'menu');
+      const ordem = raiz.menu?.options.map((option) => option.id);
+      if (who === 'A') {
+        expect(ordem?.[0]).toBe('financas');
+      } else {
+        expect(ordem).toEqual(['inicio', 'financas', 'cartao', 'metas', 'tarefas', 'avisos', 'conta', 'ajuda']);
+      }
+    }
+  });
+
+  it('a consulta de contagem sai SEMPRE filtrada pelo dono (nenhuma chave sem userId)', async () => {
+    await say('A', 'ultimos lancamentos');
+    await click('B', 'financas');
+    const groupBy = world.prisma.conversationEvent.groupBy as jest.Mock;
+    expect(groupBy).toHaveBeenCalled();
+    for (const call of groupBy.mock.calls as Array<[{ where: { userId?: string } }]>) {
+      expect(typeof call[0].where.userId).toBe('string');
+    }
+    // Numa conta que nunca usou nada, a contagem de B devolve a ordem da arvore.
+    const financasB = await click('B', 'financas');
+    expect(financasB.menu?.options[0].id).toBe('financas.despesa');
+  });
+
+  it('o uso de A nao troca a ordem do menu de B nem por folha nem por instrucao', async () => {
+    await say('A', 'ultimos lancamentos');
+    await click('A', 'financas.ultimos');
+    await click('A', 'conta.mudar');
+    const financasA = await click('A', 'financas');
+    const financasB = await click('B', 'financas');
+    expect(financasA.menu?.options[0].id).toBe('financas.ultimos');
+    expect(financasB.menu?.options[0].id).toBe('financas.despesa');
+    const contaA = await click('A', 'conta');
+    expect(contaA.menu?.options[0].id).toBe('conta.mudar');
+    const contaB = await click('B', 'conta');
+    expect(contaB.menu?.options[0].id).toBe('conta.plano');
+  });
+});
