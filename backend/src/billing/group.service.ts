@@ -380,5 +380,13 @@ export class GroupService {
     // 11b-1b: cartoes do membro tambem. Os lancamentos dele no cartao do parceiro foram
     // desmarcados junto (mesmo `where`); os do proprio dono do cartao nunca tiveram marca por aqui.
     await tx.creditCard.updateMany({ where, data: { sharedGroupOwnerId: null } });
+    // Metas (item 13): quem saiu deixa de receber metas do grupo e as que criou perdem os destinatarios.
+    await tx.goalShare.deleteMany({
+      where: { OR: [{ memberUserId }, { goal: { userId: memberUserId } }] },
+    });
+    // Reservas (item 13, fatia 3): mesma regra das metas: quem saiu deixa de receber e as que criou perdem os destinatarios.
+    await tx.envelopeShare.deleteMany({
+      where: { OR: [{ memberUserId }, { envelope: { userId: memberUserId } }] },
+    });
   }
 }

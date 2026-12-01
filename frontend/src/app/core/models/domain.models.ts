@@ -157,6 +157,15 @@ export type Goal = {
   status: "PLANNED" | "ACTIVE" | "ACHIEVED" | "PAUSED";
   recurringAmount?: number | null;
   recurringDay?: number | null;
+  /** Ausente em metas vindas do cache offline antigo: trate como OWNER. */
+  access?: 'OWNER' | 'SHARED';
+  ownerFirstName?: string | null;
+  sharedWith?: GoalSharePerson[];
+};
+
+export type GoalSharePerson = {
+  userId: string;
+  firstName: string | null;
 };
 
 export type Reminder = {
@@ -495,6 +504,8 @@ export type GoalContribution = {
   amount: number;
   date: string;
   type: 'INCOME' | 'EXPENSE' | 'TRANSFER';
+  contributorFirstName?: string | null;
+  mine?: boolean;
 };
 
 export type ReceiptScanHistoryEntry = {
@@ -563,6 +574,19 @@ export type Envelope = {
   spent: number;
   /** Pode ficar negativo se o usuario gastou mais do que tinha guardado. */
   available: number;
+  /** Ausente em respostas antigas: trate como OWNER. */
+  access?: 'OWNER' | 'SHARED';
+  ownerFirstName?: string | null;
+  /** Só vem para o dono. */
+  sharedWith?: GoalSharePerson[];
+  /** Só vem quando a reserva e compartilhada; maior gasto primeiro. */
+  spentByPerson?: EnvelopeSpentByPerson[];
+};
+
+export type EnvelopeSpentByPerson = {
+  firstName: string | null;
+  spent: number;
+  mine: boolean;
 };
 
 export type CreditCycleStatus = 'none' | 'ok' | 'near' | 'over';

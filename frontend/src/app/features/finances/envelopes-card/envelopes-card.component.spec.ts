@@ -55,11 +55,14 @@ describe('EnvelopesCardComponent', () => {
   beforeEach(() => {
     api = jasmine.createSpyObj('LifeApiService', [
       'listEnvelopes',
+      'listEnvelopeShareCandidates',
+      'setEnvelopeSharing',
       'createEnvelope',
       'updateEnvelope',
       'deleteEnvelope',
     ]);
     api.listEnvelopes.and.returnValue(of([]));
+    api.listEnvelopeShareCandidates.and.returnValue(of([]));
 
     TestBed.configureTestingModule({
       imports: [EnvelopesCardComponent],
@@ -77,6 +80,51 @@ describe('EnvelopesCardComponent', () => {
     fixture = TestBed.createComponent(EnvelopesCardComponent);
     fixture.detectChanges();
   };
+
+  it('reserva compartilhada com voce: mostra o dono e esconde pausar e excluir', () => {
+    api.listEnvelopes.and.returnValue(of([envelope({ access: 'SHARED', ownerFirstName: 'Ana' })]));
+    create();
+
+    expect(text()).toContain('Compartilhada por Ana');
+    expect(text()).not.toContain('Pausar');
+    expect(text()).not.toContain('Excluir');
+    expect(text()).not.toContain('Compartilhar');
+  });
+
+  it('dono escolhe quem recebe e salva: chama setEnvelopeSharing com os marcados', () => {
+    api.listEnvelopes.and.returnValue(of([envelope({ access: 'OWNER', sharedWith: [] })]));
+    api.listEnvelopeShareCandidates.and.returnValue(of([{ userId: 'u1', firstName: 'Bia' }]));
+    api.setEnvelopeSharing.and.returnValue(of({ sharedWith: [{ userId: 'u1', firstName: 'Bia' }] }));
+    create();
+
+    rowClick('Gasolina', 'Compartilhar');
+    fixture.detectChanges();
+    const checkbox = root().querySelector<HTMLInputElement>('.envelope-row__sharing-option input')!;
+    checkbox.click();
+    fixture.detectChanges();
+    clickCardButton('Salvar');
+
+    expect(api.setEnvelopeSharing).toHaveBeenCalledWith('env-1', ['u1']);
+    expect(text()).toContain('Compartilhada com Bia');
+  });
+
+  it('gasto por pessoa aparece quando ha mais de uma pessoa com gasto', () => {
+    api.listEnvelopes.and.returnValue(
+      of([
+        envelope({
+          spentByPerson: [
+            { firstName: 'Bia', spent: 200, mine: false },
+            { firstName: 'Ana', spent: 80, mine: true },
+          ],
+        }),
+      ]),
+    );
+    create();
+
+    expect(text()).toContain('Gasto por pessoa');
+    expect(text()).toContain(`Bia: ${money(200)}`);
+    expect(text()).toContain(`Você: ${money(80)}`);
+  });
 
   it('sem envelopes ainda, mostra o convite pra criar o primeiro', () => {
     create();

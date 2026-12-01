@@ -1,7 +1,7 @@
 import { ConflictException, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { EntitlementsService } from '../billing/entitlements.service';
-import { isGroupPlan } from '../billing/plans.catalog';
+import { isGroupPlan, PlanId } from '../billing/plans.catalog';
 import { PrismaService } from '../prisma/prisma.service';
 import { AccessView, buildScopeWhere, NO_ACCESS_VIEW, ReadScope, ScopeWhere } from './read-scope';
 import { firstNameOf } from './shared-view';
@@ -9,6 +9,8 @@ import { firstNameOf } from './shared-view';
 type Db = Prisma.TransactionClient | PrismaService;
 
 export const SHARING_NEEDS_ACTIVE_GROUP_CODE = 'SHARING_NEEDS_ACTIVE_GROUP';
+
+const isFamilyPlan = (plan: PlanId): boolean => plan === 'FAMILY';
 
 /** Item visto pelo ponto de decisao: so os campos que decidem o acesso. */
 export interface SharableItem {
@@ -30,8 +32,21 @@ export class AccessScopeService {
 
   /** Quem le: grupo e membros cujos itens podem aparecer. Sem plano de grupo ativo, nada. */
   async resolve(userId: string, db: Db = this.prisma): Promise<AccessView> {
+    return this.resolveWithPlans(userId, db, isGroupPlan);
+  }
+
+  /** Como resolve, mas so com plano FAMILY (metas compartilhadas, D5): quem le e cada membro precisam ter FAMILY. */
+  async resolveFamily(userId: string, db: Db = this.prisma): Promise<AccessView> {
+    return this.resolveWithPlans(userId, db, isFamilyPlan);
+  }
+
+  private async resolveWithPlans(
+    userId: string,
+    db: Db,
+    accepts: (plan: PlanId) => boolean,
+  ): Promise<AccessView> {
     const plan = await this.entitlements.resolvePlan(userId);
-    if (!isGroupPlan(plan)) return NO_ACCESS_VIEW;
+    if (!accepts(plan)) return NO_ACCESS_VIEW;
 
     const membership = await db.groupMembership.findFirst({
       where: { memberUserId: userId, leftAt: null },
@@ -43,7 +58,7 @@ export class AccessScopeService {
       select: { memberUserId: true },
     });
     const candidates = [...new Set([groupOwnerId, ...activeMembers.map((m) => m.memberUserId)])];
-    const memberIds = await this.keepUsersWithSharedPlan(userId, candidates);
+    const memberIds = await this.keepUsersWithPlan(userId, candidates, accepts);
     return { groupOwnerId, memberIds };
   }
 
@@ -85,10 +100,14 @@ export class AccessScopeService {
     return new Map(users.map((user) => [user.id, firstNameOf(user.name)]));
   }
 
-  private async keepUsersWithSharedPlan(readerId: string, ids: string[]): Promise<string[]> {
+  private async keepUsersWithPlan(
+    readerId: string,
+    ids: string[],
+    accepts: (plan: PlanId) => boolean,
+  ): Promise<string[]> {
     const checks = await Promise.all(
       ids.map(async (id) => {
-        const eligible = id === readerId || isGroupPlan(await this.entitlements.resolvePlan(id));
+        const eligible = id === readerId || accepts(await this.entitlements.resolvePlan(id));
         return eligible ? id : null;
       }),
     );

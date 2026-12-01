@@ -28,11 +28,12 @@ describe('EnvelopesService', () => {
     // no padrao por engano, ja que null e undefined sao ambos nulos por ??.
     const envelopeOrDefault = 'envelope' in options ? options.envelope : stored();
     const topUpState = [...(options.topUps ?? [])];
+    const spentRows = options.spent ? [{ userId: 'user-1', _sum: { amount: decimal(options.spent) } }] : [];
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const prisma: any = {
       envelope: {
-        findMany: jest.fn().mockResolvedValue([envelopeOrDefault]),
-        findFirst: jest.fn().mockResolvedValue(envelopeOrDefault),
+        findMany: jest.fn().mockResolvedValue(envelopeOrDefault ? [envelopeOrDefault] : []),
+        findUnique: jest.fn().mockResolvedValue(envelopeOrDefault),
         create: jest.fn().mockImplementation(({ data }: any) => Promise.resolve(stored(data))),
         update: jest.fn().mockImplementation(({ data }: any) =>
           Promise.resolve({ ...(options.envelope ?? stored()), ...data }),
@@ -59,8 +60,15 @@ describe('EnvelopesService', () => {
         }),
       },
       transaction: {
-        aggregate: jest.fn().mockResolvedValue({ _sum: { amount: options.spent ?? null } }),
+        groupBy: jest.fn().mockResolvedValue(spentRows),
       },
+      envelopeShare: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+        createMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+      $queryRaw: jest.fn().mockResolvedValue([]),
     };
     // Transação interativa em memória: o callback recebe o mesmo cliente fake.
     Object.assign(prisma, {
@@ -68,9 +76,13 @@ describe('EnvelopesService', () => {
     });
     const lifeEngine = { touchUserData: jest.fn().mockResolvedValue(undefined) };
     const entitlements = { assertCanCreate: jest.fn().mockResolvedValue(undefined) };
-    const service = new EnvelopesService(prisma as any, lifeEngine as any, entitlements as any);
+    const accessScope = {
+      resolveFamily: jest.fn().mockResolvedValue({ groupOwnerId: null, memberIds: [] }),
+      firstNamesById: jest.fn(async (ids: string[]) => new Map(ids.map((id) => [id, 'Ana']))),
+    };
+    const service = new EnvelopesService(prisma as any, lifeEngine as any, entitlements as any, accessScope as any);
 
-    return { service, prisma, lifeEngine, topUpState, entitlements };
+    return { service, prisma, lifeEngine, topUpState, entitlements, accessScope };
   };
 
   describe('create', () => {
@@ -205,6 +217,43 @@ describe('EnvelopesService', () => {
       expect(topUpState).toHaveLength(1);
     });
 
+    it('sem deposito pendente: nao abre transacao nem trava a reserva', async () => {
+      const envelope = stored({ createdAt: utcDate(2026, 8, 1) });
+      const { service, prisma } = build({ envelope, topUps: [{ month: utcDate(2026, 8, 1), amount: decimal(700) }] });
+
+      await service.list('user-1', utcDate(2026, 8, 28));
+
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(prisma.$queryRaw).not.toHaveBeenCalled();
+    });
+
+    it('com deposito pendente: abre a transacao e trava a reserva', async () => {
+      const envelope = stored({ createdAt: utcDate(2026, 8, 1) });
+      const { service, prisma, topUpState } = build({ envelope, topUps: [] });
+
+      await service.list('user-1', utcDate(2026, 8, 28));
+
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(topUpState).toHaveLength(1);
+    });
+
+    it('chamadas simultaneas nao duplicam deposito: a segunda relê sob lock e nao grava', async () => {
+      const envelope = stored({ createdAt: utcDate(2026, 8, 1) });
+      const { service, prisma, topUpState } = build({ envelope, topUps: [] });
+      // Fila de transacoes: uma por vez, como o lock de linha do banco.
+      let queue = Promise.resolve();
+      prisma.$transaction.mockImplementation((fn: (tx: unknown) => Promise<unknown>) => {
+        const run = queue.then(() => fn(prisma));
+        queue = run.then(() => undefined, () => undefined);
+        return run;
+      });
+
+      await Promise.all([service.list('user-1', utcDate(2026, 8, 28)), service.list('user-1', utcDate(2026, 8, 28))]);
+
+      expect(topUpState).toHaveLength(1);
+    });
+
     it('envelope pausado nao gera deposito novo, mas mantem o saldo acumulado', async () => {
       const envelope = stored({ isActive: false, createdAt: utcDate(2026, 5, 1) });
       const { service, topUpState } = build({
@@ -263,7 +312,6 @@ describe('EnvelopesService', () => {
         envelope,
         topUps: [{ month: utcDate(2026, 7, 1), amount: decimal(700) }],
       });
-      prisma.envelope.findFirst.mockResolvedValue(envelope);
 
       await service.update('user-1', 'env-1', { monthlyAmount: 900 } as any);
 
@@ -275,7 +323,6 @@ describe('EnvelopesService', () => {
     it('pausar (isActive=false) nao gera deposito do mes', async () => {
       const envelope = stored({ createdAt: utcDate(2026, 8, 1) });
       const { service, prisma, topUpState } = build({ envelope, topUps: [{ month: utcDate(2026, 8, 1), amount: decimal(700) }] });
-      prisma.envelope.findFirst.mockResolvedValue(envelope);
 
       await service.update('user-1', 'env-1', { isActive: false } as any);
 
@@ -302,13 +349,37 @@ describe('EnvelopesService', () => {
   });
 
   describe('concorrencia', () => {
-    it('duas chamadas simultaneas nao duplicam o deposito do mes (indice unico do banco)', async () => {
+    it('gera depositos sob o lock da reserva: trava, relê a linha e so depois le o ultimo deposito', async () => {
       const envelope = stored({ createdAt: utcDate(2026, 8, 1) });
-      const { service, topUpState } = build({ envelope, topUps: [] });
+      const { service, prisma } = build({ envelope, topUps: [] });
+      const calls: string[] = [];
+      prisma.$queryRaw.mockImplementation(async () => {
+        calls.push('lock');
+        return [];
+      });
+      prisma.envelope.findUnique.mockImplementation(async () => {
+        calls.push('reread');
+        return envelope;
+      });
+      prisma.envelopeTopUp.findFirst.mockImplementation(async () => {
+        calls.push('latest');
+        return null;
+      });
 
-      await Promise.all([service.list('user-1', utcDate(2026, 8, 15)), service.list('user-1', utcDate(2026, 8, 15))]);
+      await service.list('user-1', utcDate(2026, 8, 15));
 
-      expect(topUpState).toHaveLength(1);
+      // Leitura previa (sem lock) decide se precisa de transacao; dentro dela: trava, relê, le o ultimo deposito.
+      expect(calls).toEqual(['latest', 'lock', 'reread', 'latest']);
+    });
+
+    it('a reserva pausada entre a listagem e o lock nao gera deposito (relida sob lock)', async () => {
+      const envelope = stored({ createdAt: utcDate(2026, 6, 1) });
+      const { service, topUpState, prisma } = build({ envelope, topUps: [] });
+      prisma.envelope.findUnique.mockResolvedValue(stored({ createdAt: utcDate(2026, 6, 1), isActive: false }));
+
+      await service.list('user-1', utcDate(2026, 8, 15));
+
+      expect(topUpState).toHaveLength(0);
     });
   });
 
@@ -460,13 +531,13 @@ describe('EnvelopesService', () => {
     it('o recibo não depende de agregação posterior: leituras de saldo falhando não afetam a reserva', async () => {
       const { service, prisma } = build();
       prisma.envelopeTopUp.aggregate.mockRejectedValue(new Error('agregacao'));
-      prisma.transaction.aggregate.mockRejectedValue(new Error('agregacao'));
+      prisma.transaction.groupBy.mockRejectedValue(new Error('agregacao'));
 
       const receipt = await service.createForConversation('user-1', dto, '2026-11-01');
 
       expect(receipt).toMatchObject({ id: 'env-1', monthlyCents: 40000, refreshPending: false });
       expect(prisma.envelopeTopUp.aggregate).not.toHaveBeenCalled();
-      expect(prisma.transaction.aggregate).not.toHaveBeenCalled();
+      expect(prisma.transaction.groupBy).not.toHaveBeenCalled();
     });
 
     it('nome já usado pelo mesmo dono: mensagem conhecida, não o erro cru', async () => {
@@ -532,7 +603,7 @@ describe('EnvelopesService', () => {
       const response = await service.create('user-1', { name: 'Gasolina', color: '#f18f01', monthlyAmount: 400 });
 
       expect(Object.keys(response).sort()).toEqual(
-        ['available', 'color', 'deposited', 'icon', 'id', 'isActive', 'monthlyAmount', 'name', 'spent'].sort(),
+        ['available', 'color', 'deposited', 'icon', 'id', 'isActive', 'monthlyAmount', 'name', 'spent', 'spentByPerson'].sort(),
       );
     });
   });

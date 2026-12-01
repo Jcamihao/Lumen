@@ -1,9 +1,10 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Put } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { AuthenticatedUser } from '../common/interfaces/authenticated-user.interface';
 import { CreateEnvelopeDto } from './dto/create-envelope.dto';
 import { UpdateEnvelopeDto } from './dto/update-envelope.dto';
+import { UpdateEnvelopeSharingDto } from './dto/update-envelope-sharing.dto';
 import { EnvelopesService } from './envelopes.service';
 
 @ApiTags('envelopes')
@@ -16,6 +17,12 @@ export class EnvelopesController {
   @ApiOperation({ summary: 'Lista os envelopes do usuario, com o saldo disponivel de cada um' })
   list(@CurrentUser() user: AuthenticatedUser) {
     return this.envelopesService.list(user.sub);
+  }
+
+  @Get('share-candidates')
+  @ApiOperation({ summary: 'Pessoas do grupo Familia com quem a reserva pode ser compartilhada' })
+  shareCandidates(@CurrentUser() user: AuthenticatedUser) {
+    return this.envelopesService.shareCandidates(user.sub);
   }
 
   @Post()
@@ -32,6 +39,16 @@ export class EnvelopesController {
     @Body() dto: UpdateEnvelopeDto,
   ) {
     return this.envelopesService.update(user.sub, id, dto);
+  }
+
+  @Put(':id/sharing')
+  @ApiOperation({ summary: 'Escolhe com quem a reserva e compartilhada (so o criador, plano Familia)' })
+  setSharing(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() dto: UpdateEnvelopeSharingDto,
+  ) {
+    return this.envelopesService.setSharing(user.sub, id, dto);
   }
 
   @Delete(':id')

@@ -162,6 +162,7 @@
             </div>
 
             <div class="goal-card__badges">
+              <span class="proto-tag" *ngIf="isShared(goal)">{{ sharedByText(goal) }}</span>
               <ng-container *ngIf="goal.targetAmount !== null; else goalNoTargetBadges">
                 <span class="proto-chip" [attr.data-tone]="goalProgressTone(goal)">
                   {{ progress(goal) }}%
@@ -185,7 +186,7 @@
             </div>
 
             <!-- Aporte automático -->
-            <div class="goal-card__recurring" *ngIf="!isEditingRecurring(goal.id)">
+            <div class="goal-card__recurring" *ngIf="canManage(goal) && !isEditingRecurring(goal.id)">
               <span class="material-symbols-rounded">autorenew</span>
               <span class="goal-card__recurring-label">{{ recurringLabel(goal) }}</span>
               <button type="button" class="proto-button proto-button--ghost" (click)="openRecurringEdit(goal)">
@@ -201,7 +202,48 @@
               </button>
             </div>
 
-            <div class="goal-card__contribute-form" *ngIf="isEditingRecurring(goal.id)">
+            <div class="goal-card__recurring goal-card__sharing-row" *ngIf="canShare(goal)">
+              <span class="material-symbols-rounded" aria-hidden="true">group</span>
+              <span class="goal-card__recurring-label">{{ sharedWithText(goal) || 'Ainda não compartilhada' }}</span>
+              <button
+                type="button"
+                class="proto-button proto-button--ghost"
+                [attr.aria-expanded]="isSharingOpen(goal.id)"
+                (click)="toggleSharing(goal)"
+              >
+                Compartilhar
+              </button>
+            </div>
+
+            <div class="goal-card__contribute-form" *ngIf="canShare(goal) && isSharingOpen(goal.id)">
+              <fieldset class="goal-card__sharing-options">
+                <legend>Quem pode ver e aportar nesta meta (até 3)</legend>
+                <label class="goal-card__sharing-option" *ngFor="let person of shareOptionsOf(goal)">
+                  <input
+                    type="checkbox"
+                    [checked]="isSharingChecked(person.userId)"
+                    [disabled]="isSharingOptionDisabled(person.userId)"
+                    (change)="toggleSharingMember(person.userId, $any($event.target).checked)"
+                  />
+                  {{ person.firstName || 'Alguém' }}
+                </label>
+              </fieldset>
+              <div class="proto-actions-row">
+                <button
+                  type="button"
+                  class="proto-button"
+                  [disabled]="savingSharingGoalId() !== null"
+                  (click)="saveSharing(goal)"
+                >
+                  Salvar
+                </button>
+                <button type="button" class="proto-button proto-button--ghost" (click)="cancelSharing()">
+                  Cancelar
+                </button>
+              </div>
+            </div>
+
+            <div class="goal-card__contribute-form" *ngIf="canManage(goal) && isEditingRecurring(goal.id)">
               <div class="proto-field goal-card__contribute-field">
                 <label>Valor do aporte automático</label>
                 <input
@@ -291,7 +333,7 @@
               <button
                 type="button"
                 class="proto-button proto-button--secondary"
-                *ngIf="goal.currentAmount > 0"
+                *ngIf="goal.currentAmount > 0 && canManage(goal)"
                 (click)="openWithdraw(goal.id)"
               >
                 Sacar
@@ -306,7 +348,7 @@
                 </span>
                 Aportes
               </button>
-              <button type="button" class="proto-button proto-button--ghost" (click)="removeGoal(goal.id)">
+              <button type="button" class="proto-button proto-button--ghost" *ngIf="canManage(goal)" (click)="removeGoal(goal.id)">
                 Remover
               </button>
             </div>
@@ -318,6 +360,13 @@
               </p>
 
               <ng-container *ngIf="loadingContribGoalId() !== goal.id">
+                <div class="goal-card__totals" *ngIf="totalsOf(goal.id).length > 1">
+                  <strong>Quem colocou quanto</strong>
+                  <p *ngFor="let row of totalsOf(goal.id)">
+                    {{ row.label }}: {{ row.total | currency: currencyCode() : 'symbol' : '1.2-2' : 'pt-BR' }}
+                  </p>
+                </div>
+
                 <div class="proto-list" *ngIf="contributionsOf(goal.id).length; else noContrib">
                   <article class="proto-list-item goal-contrib-item" *ngFor="let contrib of contributionsOf(goal.id)">
                     <div class="proto-list-item__top">
@@ -329,7 +378,7 @@
                         {{ contrib.type === 'INCOME' ? '−' : '+' }} {{ contrib.amount | currency: currencyCode() : 'symbol' : '1.2-2' : 'pt-BR' }}
                       </strong>
                     </div>
-                    <p>{{ contributionDateLabel(contrib.date) }}</p>
+                    <p>{{ contributorName(contrib) }} · {{ contributionDateLabel(contrib.date) }}</p>
                   </article>
                 </div>
 

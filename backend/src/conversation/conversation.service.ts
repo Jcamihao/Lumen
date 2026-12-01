@@ -367,6 +367,8 @@ interface GoalRow {
   targetAmount: number | null;
   currentAmount: number;
   targetDate: Date | null;
+  /** SHARED = meta de outra pessoa do plano Família; o bot ainda só mostra as próprias (fatia 8 muda isso). */
+  access?: 'OWNER' | 'SHARED';
 }
 /** Meta com dono e id (escrita por conversa). userId é conferido na leitura, não só no serviço. */
 interface OwnedGoalRow extends GoalRow {
@@ -395,6 +397,7 @@ interface SavedGoal {
   currentAmount: number;
 }
 interface EnvelopeRow {
+  access?: 'OWNER' | 'SHARED';
   name: string;
   isActive: boolean;
   monthlyAmount: number;
@@ -4711,7 +4714,7 @@ export class ConversationService {
 
   /** Metas ativas por data-alvo (sem data por último). Percentual = floor, teto 100%. */
   private async goalsReply(userId: string): Promise<ConversationReply> {
-    const all: GoalRow[] = await this.goals.list(userId);
+    const all: GoalRow[] = (await this.goals.list(userId) as GoalRow[]).filter((goal) => goal.access !== 'SHARED');
     const active = all
       .filter((goal) => goal.status === 'ACTIVE')
       .sort((a, b) => compareYmdNullable(dateOrNull(a.targetDate), dateOrNull(b.targetDate)));
@@ -4739,7 +4742,8 @@ export class ConversationService {
    * os depósitos atrasados, como abrir a tela. Total = soma do disponível das ativas (com sinal).
    */
   private async envelopesReply(userId: string, now: Date): Promise<ConversationReply> {
-    const all = (await this.envelopes.list(userId, now)) as EnvelopeRow[];
+    // Reservas compartilhadas com o usuario ficam fora do bot ate a fatia 8 (como as metas SHARED).
+    const all = ((await this.envelopes.list(userId, now)) as EnvelopeRow[]).filter((envelope) => envelope.access !== 'SHARED');
     const active = all.filter((envelope) => envelope.isActive);
     const rows = active.map((envelope) => ({
       label: truncate(envelope.name),

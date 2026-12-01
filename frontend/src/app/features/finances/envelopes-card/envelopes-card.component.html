@@ -49,6 +49,7 @@
             <span class="envelope-row__dot" [style.background]="envelope.color" aria-hidden="true"></span>
             {{ envelope.name }}
             <span class="proto-chip" *ngIf="!envelope.isActive">Pausado</span>
+            <span class="proto-tag" *ngIf="isShared(envelope)">{{ sharedByText(envelope) }}</span>
           </span>
           <strong [class.envelope-row__negative]="envelope.available < 0">{{ formatMoney(envelope.available) }}</strong>
         </div>
@@ -68,7 +69,16 @@
           {{ formatMoney(envelope.spent) }} gastos de {{ formatMoney(envelope.deposited) }} guardados · R$/mês: {{ formatMoney(envelope.monthlyAmount) }}
         </p>
 
-        <div class="envelope-row__actions">
+        <div class="envelope-row__people" *ngIf="spentRows(envelope).length > 1">
+          <span class="envelope-row__people-title">Gasto por pessoa</span>
+          <ul class="envelope-row__people-list">
+            <li *ngFor="let row of spentRows(envelope); trackBy: trackSpentRow">
+              {{ row.label }}: {{ formatMoney(row.spent) }}
+            </li>
+          </ul>
+        </div>
+
+        <div class="envelope-row__actions" *ngIf="canManage(envelope)">
           <button
             type="button"
             class="proto-button proto-button--secondary"
@@ -85,6 +95,47 @@
           >
             Excluir
           </button>
+        </div>
+
+        <div class="envelope-row__sharing" *ngIf="canShare(envelope)">
+          <span class="material-symbols-rounded" aria-hidden="true">group</span>
+          <span class="envelope-row__sharing-label">{{ sharedWithText(envelope) || 'Ainda não compartilhada' }}</span>
+          <button
+            type="button"
+            class="proto-button proto-button--ghost"
+            [attr.aria-expanded]="isSharingOpen(envelope.id)"
+            (click)="toggleSharing(envelope)"
+          >
+            Compartilhar
+          </button>
+        </div>
+
+        <div class="envelope-row__sharing-panel" *ngIf="canShare(envelope) && isSharingOpen(envelope.id)">
+          <fieldset class="envelope-row__sharing-options">
+            <legend>Quem pode ver e gastar nesta reserva (até 3)</legend>
+            <label class="envelope-row__sharing-option" *ngFor="let person of shareOptionsOf(envelope)">
+              <input
+                type="checkbox"
+                [checked]="isSharingChecked(person.userId)"
+                [disabled]="isSharingOptionDisabled(person.userId)"
+                (change)="toggleSharingMember(person.userId, $any($event.target).checked)"
+              />
+              {{ person.firstName || 'Alguém' }}
+            </label>
+          </fieldset>
+          <div class="proto-actions-row">
+            <button
+              type="button"
+              class="proto-button"
+              [disabled]="savingSharingId() !== null"
+              (click)="saveSharing(envelope)"
+            >
+              Salvar
+            </button>
+            <button type="button" class="proto-button proto-button--ghost" (click)="cancelSharing()">
+              Cancelar
+            </button>
+          </div>
         </div>
       </li>
     </ul>
