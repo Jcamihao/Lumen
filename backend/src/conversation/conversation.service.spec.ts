@@ -256,6 +256,9 @@ describe('ConversationService', () => {
       { create: jest.fn(), update: jest.fn(), remove: jest.fn(), list: jest.fn(async () => []) } as unknown as Deps[14],
       { list: jest.fn(async () => []), markAsRead: jest.fn(async () => ({})) } as unknown as Deps[15],
       { create: jest.fn(), list: jest.fn(async () => []) } as unknown as Deps[16],
+      // 12.4: insights/previsao idem — os specs do ramo têm harness próprio.
+      { list: jest.fn(async () => []), refreshForUser: jest.fn(async () => []) } as unknown as Deps[17],
+      { getCurrent: jest.fn(async () => ({ predictedBalance: 0, riskLevel: 'LOW', referenceDate: T0 })) } as unknown as Deps[18],
     );
   });
 
