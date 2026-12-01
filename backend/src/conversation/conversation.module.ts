@@ -13,6 +13,8 @@ import { TasksModule } from '../tasks/tasks.module';
 import { RemindersModule } from '../reminders/reminders.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { SupportRequestsModule } from '../support-requests/support-requests.module';
+import { InsightsModule } from '../insights/insights.module';
+import { ForecastsModule } from '../forecasts/forecasts.module';
 import { TransactionsModule } from '../transactions/transactions.module';
 import { ConversationController } from './conversation.controller';
 import { ConversationService } from './conversation.service';

@@ -1148,3 +1148,178 @@ describe('13. avisos e conta no bot (12.3): lembrete, alerta e feedback só da p
     }
   });
 });
+
+describe('14. lacunas no bot (12.4): insight, previsao, lancamentos, historico, retirada e cartao só da própria conta', () => {
+  let world: World;
+  let engine: Engine;
+
+  beforeEach(() => {
+    jest.useFakeTimers({ now: T0 });
+    world = seedWorld();
+    engine = buildEngine(world, true);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  const send = (who: Who, text: string): Promise<ConversationReply> =>
+    engine.service.handleMessage({ userId: USER_ID[who], channel: 'APP', messageId: randomUUID(), text, receivedAt: new Date() });
+  const sessionOf = (who: Who) => world.sessions.find((row) => row.userId === USER_ID[who]);
+
+  it('insights: cada conta so ve a propria mensagem', async () => {
+    for (const who of WHO) {
+      const alheios = WHO.filter((other) => other !== who);
+      const reply = await send(who, 'meus insights');
+      expect(reply.text).toContain(SECRETS[who].insight);
+      for (const other of alheios) {
+        expect(reply.text).not.toContain(SECRETS[other].insight);
+      }
+    }
+  });
+
+  it('previsao: cada conta so ve o proprio saldo previsto', async () => {
+    for (const who of WHO) {
+      const alheios = WHO.filter((other) => other !== who);
+      const reply = await send(who, 'minha previsao');
+      expect(reply.kind).toBe('INFO');
+      for (const other of alheios) {
+        expect(reply.text).not.toContain(SECRETS[other].balance);
+      }
+    }
+  });
+
+  it('ultimos lancamentos: so os lancamentos do dono aparecem', async () => {
+    for (const who of WHO) {
+      world.transactions.push({
+        id: `tx-${who}-desc`,
+        userId: USER_ID[who],
+        type: 'EXPENSE',
+        amount: 11.11,
+        description: `Segredo lancado ${who}`,
+        date: new Date('2026-11-05T00:00:00.000Z'),
+      });
+    }
+    for (const who of WHO) {
+      const alheios = WHO.filter((other) => other !== who);
+      const reply = await send(who, 'ultimos lancamentos');
+      expect(reply.text).toContain(`Segredo lancado ${who}`);
+      for (const other of alheios) {
+        expect(reply.text).not.toContain(`Segredo lancado ${other}`);
+      }
+    }
+  });
+
+  it('historico: meta unica do dono devolve INFO sem sessao; nada de B aparece', async () => {
+    world.transactions.push({
+      id: 'tx-A-goal',
+      userId: USER_ID.A,
+      type: 'INCOME',
+      amount: 100,
+      description: 'Aporte Zeta',
+      date: new Date('2026-11-10T00:00:00.000Z'),
+      linkedGoalId: 'goal-A',
+    });
+    world.transactions.push({
+      id: 'tx-B-goal',
+      userId: USER_ID.B,
+      type: 'INCOME',
+      amount: 55,
+      description: 'Aporte Beta',
+      date: new Date('2026-11-10T00:00:00.000Z'),
+      linkedGoalId: 'goal-B',
+    });
+    const info = await send('A', 'historico de aportes');
+    expect(info.kind).toBe('INFO');
+    expect(info.text).toContain(SECRETS.A.goal);
+    expect(info.text).toContain('R$ 100,00');
+    expect(info.text).not.toContain(SECRETS.B.goal);
+    expect(info.text).not.toContain('55,00');
+    expect(sessionOf('A')).toBeUndefined();
+    expect(world.services.goals.listContributions).not.toHaveBeenCalledWith(USER_ID.A, 'goal-B');
+  });
+
+  it('historico com varias metas: lista numerada so com metas do dono; escolha fecha a sessao; id de B plantado re-pergunta', async () => {
+    world.goals.push({ id: 'goal-A2', userId: USER_ID.A, title: 'Zeta Leste', status: 'ACTIVE', targetAmount: null, currentAmount: 10 });
+    const alheios = WHO.filter((other) => other !== 'A');
+    const ask = await send('A', 'historico de aportes');
+    expect(ask.text).toContain(SECRETS.A.goal);
+    expect(ask.text).toContain('Zeta Leste');
+    for (const other of alheios) {
+      expect(ask.text).not.toContain(SECRETS[other].goal);
+    }
+    const session = sessionOf('A');
+    expect(session).toBeDefined();
+
+    session!.draft.goalIds = ['goal-B'];
+    const again = await send('A', '1');
+    expect(again.text).not.toContain(SECRETS.B.goal);
+    expect(again.text).toContain('indisponível');
+    expect(sessionOf('A')).toBeDefined();
+    expect(world.services.goals.listContributions).not.toHaveBeenCalledWith(USER_ID.A, 'goal-B');
+  });
+
+  it('retirar: A retira da propria meta com saldo de B intacto; id de B plantado nao grava', async () => {
+    const beforeB = Number(world.goals.find((row) => row.id === 'goal-B')!.currentAmount);
+    const beforeA = Number(world.goals.find((row) => row.id === 'goal-A')!.currentAmount);
+    await send('A', 'retirar 50 da meta');
+    const session = sessionOf('A');
+    expect(session).toBeDefined();
+    expect(JSON.stringify(session!.draft)).toContain(SECRETS.A.goal);
+    await send('A', 'confirmar');
+    expect(Number(world.goals.find((row) => row.id === 'goal-A')!.currentAmount)).toBeCloseTo(beforeA - 50, 2);
+    expect(Number(world.goals.find((row) => row.id === 'goal-B')!.currentAmount)).toBe(beforeB);
+
+    await send('A', 'retirar 1 da meta');
+    const forged = sessionOf('A')!;
+    forged.draft.goalId = 'goal-B';
+    const done = await send('A', 'confirmar');
+    expect(done.kind).toBe('ERROR');
+    expect(world.goals.find((row) => row.id === 'goal-B')!.currentAmount).toBe(beforeB);
+  });
+
+  it('retirar acima do saldo: a guarda do servico passa como mensagem, nada muda', async () => {
+    await send('A', 'retirar 999999 da meta');
+    const before = Number(world.goals.find((row) => row.id === 'goal-A')!.currentAmount);
+    const done = await send('A', 'confirmar');
+    expect(done.kind).toBe('ERROR');
+    expect(done.text).toContain('Saldo insuficiente');
+    expect(Number(world.goals.find((row) => row.id === 'goal-A')!.currentAmount)).toBe(before);
+  });
+
+  it('cartao padrao: A nao promote nem ve cartao de B; id de B plantado nao grava', async () => {
+    const beforeB = world.cards.filter((row) => row.userId === USER_ID.B).map((row) => `${row.id}:${row.isDefault}`);
+    await send('A', 'definir cartao padrao');
+    const session = sessionOf('A');
+    expect(session).toBeDefined();
+    expect(JSON.stringify(session!.draft)).not.toContain('Itaú');
+    await send('A', 'confirmar');
+    expect(world.cards.find((row) => row.id === 'cr-A-nubank')!.isDefault).toBe(true);
+    expect(world.cards.filter((row) => row.userId === USER_ID.B).map((row) => `${row.id}:${row.isDefault}`)).toEqual(beforeB);
+
+    await send('B', 'definir cartao padrao');
+    const forged = sessionOf('B')!;
+    expect(forged.draft.kind).toBe('CARD_PICK');
+    forged.draft.cardIds = ['cr-A-nubank'];
+    const pick = await send('B', '1');
+    expect(JSON.stringify(pick)).not.toContain('Nubank');
+  });
+
+  it('arquivar: A arquiva so o proprio; o padrao nao arquiva (guarda do servico vira a mensagem)', async () => {
+    await send('B', 'arquivar bradesco');
+    const session = sessionOf('B');
+    expect(session).toBeDefined();
+    expect(session!.draft.cardName).toBe('Bradesco');
+    const done = await send('B', 'confirmar');
+    expect(done.kind).toBe('DONE');
+    expect(world.cards.find((row) => row.id === 'cr-B-bradesco')!.archivedAt).not.toBeNull();
+
+    await send('A', 'arquivar nubank');
+    const defaultDraft = sessionOf('A')!;
+    const refused = await send('A', 'confirmar');
+    expect(refused.kind).toBe('ERROR');
+    expect(refused.text).toContain('Promova outro cartao');
+    expect(world.cards.find((row) => row.id === 'cr-A-nubank')!.archivedAt).toBeNull();
+    expect(defaultDraft).toBeDefined();
+  });
+});

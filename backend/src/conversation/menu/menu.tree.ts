@@ -21,6 +21,10 @@ export const MENU_ROOT: MenuNode = {
       guide: 'quanto já saiu no mês', example: 'quanto gastei este mês?', action: { type: 'phrase', phrase: 'gastos do mes' } },
         { id: 'inicio.vencimentos', title: '⏰ Próximos vencimentos',
       guide: 'contas que vencem logo', example: 'o que vence esta semana', action: { type: 'phrase', phrase: 'proximos vencimentos' } },
+        { id: 'inicio.insights', title: '💡 Meus insights',
+      guide: 'o que o Lumen andou vendo', example: 'meus insights', action: { type: 'phrase', phrase: 'meus insights' } },
+        { id: 'inicio.previsao', title: '🔮 Minha previsão',
+      guide: 'como o mês vai fechar', example: 'minha previsão', action: { type: 'phrase', phrase: 'minha previsao' } },
       ],
     },
     {
@@ -65,6 +69,13 @@ export const MENU_ROOT: MenuNode = {
           example: 'apagar gasto mercado',
           action: { type: 'phrase', phrase: 'apagar lancamento' },
         },
+        {
+          id: 'financas.ultimos',
+          title: '🧾 Últimos lançamentos',
+      guide: 'os últimos que você registrou',
+          example: 'últimos lançamentos',
+          action: { type: 'phrase', phrase: 'ultimos lancamentos' },
+        },
       ],
     },
     {
@@ -100,6 +111,20 @@ export const MENU_ROOT: MenuNode = {
           example: 'renomear cartão Nubank para Roxinho',
           action: { type: 'phrase', phrase: 'renomear cartao' },
         },
+        {
+          id: 'cartao.padrao',
+          title: '⭐ Definir cartão padrão',
+      guide: 'o cartão que o bot usa por padrão',
+          example: 'definir nubank como padrão',
+          action: { type: 'phrase', phrase: 'definir cartao padrao' },
+        },
+        {
+          id: 'cartao.arquivar',
+          title: '🗄️ Arquivar cartão',
+      guide: 'tirar um cartão da lista sem apagar',
+          example: 'arquivar cartão nubank',
+          action: { type: 'phrase', phrase: 'arquivar cartao' },
+        },
       ],
     },
     {
@@ -118,6 +143,20 @@ export const MENU_ROOT: MenuNode = {
       guide: 'colocar dinheiro numa meta',
           example: 'coloquei 200 na minha caixinha',
           action: { type: 'phrase', phrase: 'guardar' },
+        },
+        {
+          id: 'metas.retirar',
+          title: '↩️ Retirar de uma meta',
+      guide: 'tirar dinheiro de volta da meta',
+          example: 'retirar 200 da meta viagem',
+          action: { type: 'phrase', phrase: 'retirar de uma meta' },
+        },
+        {
+          id: 'metas.historico',
+          title: '📜 Histórico de aportes',
+      guide: 'os últimos aportes de uma meta',
+          example: 'histórico de aportes da meta viagem',
+          action: { type: 'phrase', phrase: 'historico de aportes' },
         },
         {
           id: 'metas.editar',

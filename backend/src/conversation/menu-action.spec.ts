@@ -44,7 +44,7 @@ describe('menu por botao e saida universal (12.1a)', () => {
       const reply = await click('A', 'financas');
 
       expect(reply).toMatchObject({ kind: 'MENU', menu: { nodeId: 'financas', backId: 'menu', topId: 'menu' } });
-      expect(reply.menu?.options).toHaveLength(8);
+      expect(reply.menu?.options).toHaveLength(9);
       expect(reply.text).toContain('1. 🛒 Lançar despesa: registrar um gasto — "gastei 50 no mercado"');
       expect(reply.text).toContain('3. 🏷️ Categorias: ver, criar, editar e excluir');
       expect(lastEventOf('A')).toMatchObject({ intent: 'menu_nav:financas' });
