@@ -10,6 +10,9 @@ import { GoalsModule } from '../goals/goals.module';
 import { InstallmentsModule } from '../installments/installments.module';
 import { RecurringTransactionsModule } from '../recurring-transactions/recurring-transactions.module';
 import { TasksModule } from '../tasks/tasks.module';
+import { RemindersModule } from '../reminders/reminders.module';
+import { NotificationsModule } from '../notifications/notifications.module';
+import { SupportRequestsModule } from '../support-requests/support-requests.module';
 import { TransactionsModule } from '../transactions/transactions.module';
 import { ConversationController } from './conversation.controller';
 import { ConversationService } from './conversation.service';
@@ -28,6 +31,9 @@ import { ConversationService } from './conversation.service';
     CreditCardsModule,
     FinanceCategoriesModule,
     TasksModule,
+    RemindersModule,
+    NotificationsModule,
+    SupportRequestsModule,
   ],
   controllers: [ConversationController],
   providers: [ConversationService],

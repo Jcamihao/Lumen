@@ -1006,3 +1006,145 @@ describe('12. tarefas no bot (12.2): so a tarefa da propria conta, em tudo', () 
     }
   });
 });
+
+describe('13. avisos e conta no bot (12.3): lembrete, alerta e feedback só da própria conta', () => {
+  let world: World;
+  let engine: Engine;
+
+  beforeEach(() => {
+    jest.useFakeTimers({ now: T0 });
+    world = seedWorld();
+    engine = buildEngine(world, true);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  const send = (who: Who, text: string): Promise<ConversationReply> =>
+    engine.service.handleMessage({ userId: USER_ID[who], channel: 'APP', messageId: randomUUID(), text, receivedAt: new Date() });
+  const snapshotReminders = (who: Who) => world.reminders.filter((row) => row.userId === USER_ID[who]).map((row) => `${row.id}:${row.status}:${row.title}`);
+  const snapshotNotifications = (who: Who) => world.notifications.filter((row) => row.userId === USER_ID[who]).map((row) => `${row.id}:${row.isRead}`);
+
+  it('as listas de lembrete e alerta só mostram o dono (A, B e C)', async () => {
+    for (const who of WHO) {
+      const alheios = WHO.filter((other) => other !== who);
+      const lembretes = await send(who, 'meus lembretes');
+      const alertas = await send(who, 'meus alertas');
+      for (const other of alheios) {
+        expect(lembretes.text).not.toContain(SECRETS[other].reminder);
+        expect(alertas.text).not.toContain(SECRETS[other].alert);
+      }
+      expect(lembretes.text).toContain(SECRETS[who].reminder);
+      expect(alertas.text).toContain(SECRETS[who].alert);
+    }
+  });
+
+  it('buscar pelo termo que só casa com lembrete/alerta de B: A recebe "não achei", sem rascunho', async () => {
+    expect((await send('A', 'apagar lembrete Renovar moto')).text).toContain('Não achei lembrete com isso.');
+    expect((await send('A', 'marcar alerta Assinatura Beta')).text).toContain('Não achei alerta não lido com isso.');
+    expect(world.sessions.filter((row) => row.userId === USER_ID.A)).toHaveLength(0);
+  });
+
+  it('editar com id de lembrete de B plantado no rascunho de A: recusa, B intacto, nada gravado', async () => {
+    const before = snapshotReminders('B');
+    await send('A', 'editar lembrete Pagar água');
+    await send('A', '1');
+    const session = world.sessions.find((row) => row.userId === USER_ID.A)!;
+    session.draft.targetId = 'rem-B';
+    await send('A', 'data 12/12');
+    const forged = await send('A', 'confirmar');
+    expect(forged.kind).toBe('ERROR');
+    expect(forged.text).toContain('Não encontrei mais esse lembrete.');
+    expect(snapshotReminders('B')).toEqual(before);
+    expect(world.services.reminders.update).not.toHaveBeenCalledWith(USER_ID.A, 'rem-B', expect.anything());
+  });
+
+  it('A confirma a remoção de lembrete de B (id e versão de B): null igual ao inexistente, B intacto', async () => {
+    await send('B', 'apagar lembrete Renovar');
+    await send('B', '1');
+    await send('B', 'apagar');
+    expect(world.services.reminders.remove).toHaveBeenCalledTimes(1);
+    world.reminders.push({
+      id: 'rem-B2',
+      userId: USER_ID.B,
+      title: SECRETS.B.reminder,
+      remindAt: new Date('2026-11-25T12:00:00.000Z'),
+      status: 'SCHEDULED',
+      sentAt: null,
+      updatedAt: new Date('2026-11-14T10:00:00.000Z'),
+    });
+    await send('B', 'apagar lembrete Renovar');
+    await send('B', '1');
+    const session = world.sessions.find((row) => row.userId === USER_ID.B)!;
+    const forged = await engine.service.confirmDraft(USER_ID.A, session.id, session.version, true);
+    const missing = await engine.service.confirmDraft(USER_ID.A, 'nao-existe', session.version, true);
+    expect(forged).toBeNull();
+    expect(forged).toEqual(missing);
+    expect(world.sessions.some((row) => row.userId === USER_ID.B)).toBe(true);
+    expect(world.reminders.some((row) => row.id === 'rem-B2')).toBe(true);
+    expect(world.services.reminders.remove).toHaveBeenCalledTimes(1);
+  });
+
+  it('"marcar todos" marca só os não lidos de A; alerta de B continua não lido', async () => {
+    const beforeB = snapshotNotifications('B');
+    await send('A', 'marcar todos os alertas');
+    const done = await send('A', 'confirmar');
+    expect(done.kind).toBe('DONE');
+    expect(world.notifications.find((row) => row.id === 'not-A')?.isRead).toBe(true);
+    expect(snapshotNotifications('B')).toEqual(beforeB);
+    expect(world.services.notifications.markAsRead.mock.calls.every(([userId]: string[]) => userId === USER_ID.A)).toBe(true);
+  });
+
+  it('criar, editar e apagar lembrete da própria conta gravam só para o dono', async () => {
+    const beforeB = snapshotReminders('B');
+    await send('A', 'criar lembrete pagar internet');
+    const created = await send('A', 'confirmar');
+    expect(created.kind).toBe('DONE');
+    expect(world.reminders.some((row) => row.userId === USER_ID.A && row.title === 'pagar internet')).toBe(true);
+
+    await send('A', 'apagar lembrete pagar água');
+    await send('A', '1');
+    const deleted = await send('A', 'apagar');
+    expect(deleted.kind).toBe('DONE');
+    expect(world.reminders.some((row) => row.id === 'rem-A')).toBe(false);
+    expect(snapshotReminders('B')).toEqual(beforeB);
+  });
+
+  it('feedback vira chamado de A com o e-mail de A; nada cai no de B', async () => {
+    await send('A', 'reportar bug o extrato não abre direito');
+    const done = await send('A', 'confirmar');
+    expect(done.kind).toBe('DONE');
+    expect(world.supportRequests).toHaveLength(1);
+    expect(world.supportRequests[0].userId).toBe(USER_ID.A);
+    expect(world.supportRequests[0].emailSnapshot).toBe(`${USER_ID.A.toLowerCase()}@lumen.test`);
+    expect(world.supportRequests[0].type).toBe('BUG_REPORT');
+    expect(world.snapshot(USER_ID.B).supportRequests).toEqual([]);
+  });
+
+  it('"meu plano" consulta a conta de quem fala e não vaza nada', async () => {
+    const reply = await send('A', 'meu plano');
+    expect(reply.kind).toBe('INFO');
+    expect(reply.text).toContain('Seu plano: Grátis.');
+    for (const who of WHO) {
+      for (const forbidden of forbiddenFor(who)) {
+        expect(reply.text).not.toContain(forbidden);
+      }
+    }
+    expect(world.calls.filter((call) => call.method === 'entitlements.getUsage').every((call) => call.userId === USER_ID.A)).toBe(true);
+    expect((await send('A', 'mudar de plano')).text).toBe('Mudar de plano é pela tela: menu Conta > Assinatura.');
+  });
+
+  it('nenhum rascunho de aviso ou conta de A carrega segredo de B ou C', async () => {
+    for (const phrase of ['meus lembretes', 'criar lembrete', 'editar lembrete Pagar água', 'marcar alerta Fatura', 'feedback', 'meu plano']) {
+      await send('A', phrase);
+    }
+    for (const who of WHO) {
+      for (const forbidden of forbiddenFor(who)) {
+        for (const session of world.sessions.filter((row) => row.userId === USER_ID[who])) {
+          expect(JSON.stringify(session.draft)).not.toContain(forbidden);
+        }
+      }
+    }
+  });
+});

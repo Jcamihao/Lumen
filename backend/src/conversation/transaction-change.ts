@@ -155,7 +155,8 @@ export function isDeleteChange(draft: unknown): boolean {
     kind === 'RECURRING_CHANGE' ||
     kind === 'INSTALLMENT_CHANGE' ||
     kind === 'CATEGORY_CHANGE' ||
-    kind === 'TASK_CHANGE'
+    kind === 'TASK_CHANGE' ||
+    kind === 'REMINDER_CHANGE'
   ) && value?.action === 'DELETE';
 }
 

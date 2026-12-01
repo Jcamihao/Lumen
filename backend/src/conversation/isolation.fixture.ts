@@ -34,10 +34,10 @@ export const JID: Record<Who, string> = {
 };
 
 /** Dados que só a conta dona pode ver. Os testes procuram o "veneno" das outras contas em toda resposta. */
-export const SECRETS: Record<Who, { balance: string; goal: string; category: string; recurring: string; task: string }> = {
-  A: { balance: '1.234,56', goal: 'Viagem Zeta', category: 'Mercado Zeta', recurring: 'Internet Zeta', task: 'Lavar o carro Zeta' },
-  B: { balance: '7.777,77', goal: 'Moto Beta', category: 'Padaria Beta', recurring: 'Aluguel Beta', task: 'Pagar luz Beta' },
-  C: { balance: '4.242,42', goal: 'Casa Gama', category: 'Farmacia Gama', recurring: 'Escola Gama', task: 'Regar as plantas Gama' },
+export const SECRETS: Record<Who, { balance: string; goal: string; category: string; recurring: string; task: string; reminder: string; alert: string }> = {
+  A: { balance: '1.234,56', goal: 'Viagem Zeta', category: 'Mercado Zeta', recurring: 'Internet Zeta', task: 'Lavar o carro Zeta', reminder: 'Pagar água Zeta', alert: 'Fatura Zeta fechou' },
+  B: { balance: '7.777,77', goal: 'Moto Beta', category: 'Padaria Beta', recurring: 'Aluguel Beta', task: 'Pagar luz Beta', reminder: 'Renovar moto Beta', alert: 'Assinatura Beta renovada' },
+  C: { balance: '4.242,42', goal: 'Casa Gama', category: 'Farmacia Gama', recurring: 'Escola Gama', task: 'Regar as plantas Gama', reminder: 'Vacinagem Gama', alert: 'Backup Gama concluído' },
 };
 
 function opMatches(actual: unknown, op: string, value: unknown): boolean {
@@ -112,6 +112,10 @@ export class World {
   installments: Row[] = [];
   /** Tarefas por dono (12.2): só o que o motor lê nas buscas, listas e prévias. */
   tasks: Row[] = [];
+  /** Lembretes, alertas e chamados de suporte por dono (12.3). */
+  reminders: Row[] = [];
+  notifications: Row[] = [];
+  supportRequests: Row[] = [];
   ceilings: Record<string, number> = {};
   timezones: Record<string, string> = {};
   /** Chamadas aos servicos de dominio: { method, userId }. */
@@ -126,6 +130,8 @@ export class World {
     user: {
       findUniqueOrThrow: jest.fn(async ({ where }: { where: { id: string } }) => ({
         timezone: this.timezones[where.id] ?? 'America/Sao_Paulo',
+        // 12.3: o e-mail do User (não-nulo no schema) é o snapshot do SupportRequest.
+        email: `${where.id.toLowerCase()}@lumen.test`,
       })),
     },
     envelope: {
@@ -192,6 +198,28 @@ export class World {
       // 12.2: busca, lista e prévia do motor; `select` é ignorado (devolve a linha toda, com os campos lidos).
       findMany: jest.fn(async ({ where }: { where: Row }) => clone(this.tasks.filter((row) => matches(row, where)))),
       findFirst: jest.fn(async ({ where }: { where: Row }) => clone(this.tasks.find((row) => matches(row, where)) ?? null)),
+    },
+    reminder: {
+      // 12.3: busca/lista/prévia de lembrete; `select` ignorado como no task.
+      findMany: jest.fn(async ({ where }: { where: Row }) => clone(this.reminders.filter((row) => matches(row, where)))),
+      findFirst: jest.fn(async ({ where }: { where: Row }) => clone(this.reminders.find((row) => matches(row, where)) ?? null)),
+    },
+    notification: {
+      findMany: jest.fn(async ({ where, take }: { where: Row; take?: number }) => {
+        const rows = this.notifications
+          .filter((row) => matches(row, where))
+          .sort((a, b) => (b.createdAt as Date).getTime() - (a.createdAt as Date).getTime());
+        return clone(take === undefined ? rows : rows.slice(0, take));
+      }),
+      findFirst: jest.fn(async ({ where }: { where: Row }) => clone(this.notifications.find((row) => matches(row, where)) ?? null)),
+      count: jest.fn(async ({ where }: { where: Row }) => this.notifications.filter((row) => matches(row, where)).length),
+    },
+    supportRequest: {
+      create: jest.fn(async ({ data }: { data: Row }) => {
+        const row = { id: randomUUID(), createdAt: new Date(), ...data };
+        this.supportRequests.push(row);
+        return clone(row);
+      }),
     },
     transaction: {
       // Busca e leitura de editar/apagar (8a): respeita o where; campos novos com default de lançamento manual.
@@ -444,6 +472,22 @@ export class World {
       assertCanCreate: jest.fn(async (userId: string, resource: string) => {
         this.track(`entitlements.assertCanCreate:${resource}`, userId);
       }),
+      // 12.3: "meu plano" é só leitura — retrato determinístico (nenhum dado de conta entra no texto).
+      getUsage: jest.fn(async (userId: string) => {
+        this.track('entitlements.getUsage', userId);
+        return {
+          enforced: false,
+          plan: 'FREE',
+          resources: {
+            goals: { used: 0, limit: 1 },
+            envelopes: { used: 0, limit: 2 },
+            recurringTransactions: { used: 0, limit: 1 },
+            installmentPurchases: { used: 0, limit: 1 },
+            creditCards: { used: 0, limit: 1 },
+          },
+          selahQuestions: { used: 0, limit: 5, resetsAt: '2026-12-01T00:00:00.000Z' },
+        };
+      }),
     },
     /** Domínio de tarefas (12.2): lê e grava só linhas do userId recebido, como o TasksService real. */
     tasks: {
@@ -483,6 +527,68 @@ export class World {
         return { success: true };
       }),
     },
+    /** Domínio de lembretes (12.3): lê e grava só linhas do userId, como o RemindersService real (update reativa). */
+    reminders: {
+      create: jest.fn(async (userId: string, dto: Row) => {
+        this.track('reminders.create', userId, true);
+        const row = {
+          id: randomUUID(),
+          userId,
+          title: dto.title,
+          remindAt: new Date(dto.remindAt),
+          status: 'SCHEDULED',
+          sentAt: null,
+          updatedAt: new Date(T0.getTime() + this.reminders.length),
+        };
+        this.reminders.push(row);
+        return clone(row);
+      }),
+      update: jest.fn(async (userId: string, id: string, dto: Row) => {
+        this.track('reminders.update', userId, true);
+        const row = this.reminders.find((reminder) => reminder.id === id && reminder.userId === userId);
+        if (!row) throw new NotFoundException('Lembrete nao encontrado.');
+        if (dto.title !== undefined) row.title = dto.title;
+        if (dto.remindAt !== undefined) row.remindAt = new Date(dto.remindAt);
+        row.status = 'SCHEDULED';
+        row.sentAt = null;
+        row.updatedAt = new Date(T0.getTime() + this.reminders.length + 1);
+        return clone(row);
+      }),
+      remove: jest.fn(async (userId: string, id: string) => {
+        this.track('reminders.remove', userId, true);
+        const index = this.reminders.findIndex((reminder) => reminder.id === id && reminder.userId === userId);
+        if (index === -1) throw new NotFoundException('Lembrete nao encontrado.');
+        this.reminders.splice(index, 1);
+        return { success: true };
+      }),
+    },
+    /** Central de alertas (12.3): markAsRead é idempotente por linha do dono; ajeno vira NotFound, como no serviço real. */
+    notifications: {
+      list: jest.fn(async (userId: string) =>
+        clone(
+          this.notifications
+            .filter((row) => row.userId === userId)
+            .sort((a, b) => (b.createdAt as Date).getTime() - (a.createdAt as Date).getTime())
+            .slice(0, 20),
+        ),
+      ),
+      markAsRead: jest.fn(async (userId: string, id: string) => {
+        this.track('notifications.markAsRead', userId, true);
+        const row = this.notifications.find((notification) => notification.id === id && notification.userId === userId);
+        if (!row) throw new NotFoundException('Notificacao nao encontrada.');
+        row.isRead = true;
+        return clone(row);
+      }),
+    },
+    /** Suporte (12.3): mesmo contrato create(userId, email, dto) da tela. */
+    supportRequests: {
+      create: jest.fn(async (userId: string, email: string, dto: Row) => {
+        this.track('supportRequests.create', userId, true);
+        const row = { id: randomUUID(), userId, emailSnapshot: email, createdAt: new Date(), ...dto };
+        this.supportRequests.push(row);
+        return clone(row);
+      }),
+    },
   };
 
   /** Escritas feitas pelo dominio, de qualquer conta. */
@@ -499,6 +605,9 @@ export class World {
       recurring: this.recurring.filter((row) => row.userId === userId).map((row) => row.id),
       installments: this.installments.filter((row) => row.userId === userId).map((row) => row.id),
       tasks: this.tasks.filter((row) => row.userId === userId).map((row) => ({ id: row.id, title: row.title, status: row.status })),
+      reminders: this.reminders.filter((row) => row.userId === userId).map((row) => ({ id: row.id, title: row.title, status: row.status })),
+      notifications: this.notifications.filter((row) => row.userId === userId).map((row) => ({ id: row.id, isRead: row.isRead })),
+      supportRequests: this.supportRequests.filter((row) => row.userId === userId).map((row) => row.id),
       ceiling: this.ceilings[userId] ?? null,
     };
   }
@@ -597,6 +706,23 @@ export function seedWorld(): World {
       completedAt: null,
       updatedAt: new Date('2026-11-14T10:00:00.000Z'),
     });
+    world.reminders.push({
+      id: `rem-${who}`,
+      userId,
+      title: secret.reminder,
+      remindAt: new Date('2026-11-20T12:00:00.000Z'),
+      status: 'SCHEDULED',
+      sentAt: null,
+      updatedAt: new Date('2026-11-14T10:00:00.000Z'),
+    });
+    world.notifications.push({
+      id: `not-${who}`,
+      userId,
+      title: secret.alert,
+      message: `Mensagem do alerta de ${who}`,
+      isRead: false,
+      createdAt: new Date('2026-11-15T09:00:00.000Z'),
+    });
   }
   world.cards.push(
     { id: 'cr-A-nubank', userId: USER_ID.A, name: 'Nubank', isDefault: true, archivedAt: null, closingDay: 5, dueDay: 12 },
@@ -637,6 +763,10 @@ export function buildEngine(world: World, writesEnabled = true, telegramWritesEn
     s.creditCards as unknown as Deps[11],
     {} as unknown as Deps[12],
     s.tasks as unknown as Deps[13],
+    // 12.3: o describe do item 12.3 usa os fakes do proprio fixture (world.services); aqui só fecha o construtor.
+    (s as Row).reminders as unknown as Deps[14],
+    (s as Row).notifications as unknown as Deps[15],
+    (s as Row).supportRequests as unknown as Deps[16],
   );
   return { service, settings };
 }
@@ -732,7 +862,7 @@ export function forbiddenFor(who: Who): string[] {
   const out: string[] = [];
   for (const other of WHO.filter((candidate) => candidate !== who)) {
     const s = SECRETS[other];
-    out.push(s.balance, s.goal, s.category, s.recurring, s.task, USER_ID[other], `-${other}-`, `goal-${other}`, `cat-${other}`, `tx-${other}`, `task-${other}`, JID[other].split('@')[0]);
+    out.push(s.balance, s.goal, s.category, s.recurring, s.task, s.reminder, s.alert, USER_ID[other], `-${other}-`, `goal-${other}`, `cat-${other}`, `tx-${other}`, `task-${other}`, `rem-${other}`, `not-${other}`, JID[other].split('@')[0]);
   }
   return out;
 }
