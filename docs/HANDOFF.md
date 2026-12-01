@@ -225,6 +225,8 @@ Outros pontos:
 
 Decididas pelo dono em 2026-11-23 (registradas aqui para não pedirem de novo): no item 8a, apagar deve conferir `updatedAt` como a edição; TRANSFER fica fora da lista de editar/apagar; "apagar" sem termo repetido após um apagar concluído é aceito como está (pergunta "Qual lançamento?"). Item 7: mantido o desvio removido do app ao Selah legado no modo OFF (decisão 5 do plano de 2026-11-14), conforme contrato §4.
 
+Decidido pelo dono em 2026-12-01: **sem ML no Lumen** — a VPS não aguenta, então nenhuma feature nova de aprendizado de máquina (auto-categoria, previsão aprendida, anomalia, aporte sugerido por modelo) entra no roadmap sem o dono reverter isso. As fases já aprovadas do Selah (12.6–12.8, embeddings por API externa + SQLite) continuam no roadmap por enquanto — não rodam cálculo na VPS, mas o dono disse "tirar a ideia de ML", então perguntar se quer essas fases fora também antes de investir nelas.
+
 ## 10. Regras do dono e convenções
 
 - Nunca fazer push, deploy ou ligar `BILLING_ENABLED` em produção sem pedido explícito.
