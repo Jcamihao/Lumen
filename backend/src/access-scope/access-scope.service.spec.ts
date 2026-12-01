@@ -7,6 +7,16 @@ import { createSharedFakeDb } from './shared-fake-db.fixture';
 const NOW = new Date('2026-11-25T12:00:00.000Z');
 const DAY = 24 * 60 * 60 * 1000;
 
+// O servico consulta o relogio real (pickEffectivePlan usa new Date()) enquanto as datas deste spec
+// partem de um NOW fixo: sem amarrar o relogio ao NOW, a tolerancia de 7 dias do PAST_DUE "vence"
+// com os dias do calendario e o arquivo quebra sozinho (quebrou em 01/12/2026, visto pela 12.3).
+beforeAll(() => {
+  jest.useFakeTimers({ now: NOW.getTime() });
+});
+afterAll(() => {
+  jest.useRealTimers();
+});
+
 function build() {
   const { db, state } = createSharedFakeDb(NOW);
   state.users.push(
