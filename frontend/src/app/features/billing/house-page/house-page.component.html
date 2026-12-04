@@ -1,0 +1,47 @@
+<main class="house">
+  <header class="house__header">
+    <h1 class="house__title">🏠 Visão Casa</h1>
+    @if (house(); as data) {
+      <p class="house__month">{{ monthLabel(data.month) }}</p>
+    }
+  </header>
+
+  @if (loading()) {
+    <p class="house__state" role="status">Carregando a casa…</p>
+  } @else if (errorMessage(); as error) {
+    <p class="house__state house__state--error" role="alert">{{ error }}</p>
+  } @else if (house(); as data) {
+    <section class="house__summary" aria-label="Resumo da casa">
+      <div class="house__card">
+        <span class="house__card-label">Saldo compartilhado</span>
+        <strong class="house__card-value">{{ money(data.balance) }}</strong>
+      </div>
+      <div class="house__card">
+        <span class="house__card-label">Entradas no mês</span>
+        <strong class="house__card-value">{{ money(data.monthIncome) }}</strong>
+      </div>
+      <div class="house__card">
+        <span class="house__card-label">Saídas no mês</span>
+        <strong class="house__card-value">{{ money(data.monthExpense) }}</strong>
+      </div>
+    </section>
+
+    @if (data.spentByPerson.length === 0) {
+      <p class="house__state">{{ emptyText }}</p>
+    } @else {
+      <ul class="house__people" aria-label="Gastos por pessoa">
+        @for (person of data.spentByPerson; track personName(person)) {
+          <li class="house__person">
+            <span class="house__person-name">
+              {{ personName(person) }}
+              @if (person.mine) {
+                <span class="house__person-chip">você</span>
+              }
+            </span>
+            <span class="house__person-value">{{ money(person.spent) }}</span>
+          </li>
+        }
+      </ul>
+    }
+  }
+</main>

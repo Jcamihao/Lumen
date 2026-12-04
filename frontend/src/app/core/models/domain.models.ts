@@ -589,6 +589,16 @@ export type EnvelopeSpentByPerson = {
   mine: boolean;
 };
 
+/** Visão "Casa" (item 13, fatia 4): saldo (histórico) e gastos do mês só do compartilhado do grupo Família. */
+export type HouseView = {
+  /** Mês corrente no fuso do espectador, 'YYYY-MM'. */
+  month: string;
+  balance: number;
+  monthIncome: number;
+  monthExpense: number;
+  spentByPerson: EnvelopeSpentByPerson[];
+};
+
 export type CreditCycleStatus = 'none' | 'ok' | 'near' | 'over';
 
 /** Ciclo de credito aberto agora: teto editavel, gasto e quanto falta. */

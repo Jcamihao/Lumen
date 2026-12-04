@@ -4,7 +4,7 @@ Data: 2026-12-04. Sessão sob o contrato do item 13 aprovado (`2026-11-26-conver
 
 ## Decisões
 
-- **D1 — Rota.** `GET /billing/group/house` (GET puro, sem DTO), em `GroupController`, delegando a um `HouseService` novo (o GroupService já é grande e é de gestão de grupo; a Casa é leitura agregada). Módulo: `BillingModule`. Identidade sempre `user.sub`.
+- **D1 — Rota.** `GET /billing/group/house` (GET puro, sem DTO) num `HouseController` de um `HouseModule` novo (o prefixo da rota é só string; fica fora do GroupController porque `AccessScopeModule` já importa `BillingModule` — injetar `AccessScopeService` no Billing criaria ciclo; os módulos das fatias 2/3 fazem exatamente este padrão). `HouseService` faz a leitura agregada. Identidade sempre `user.sub`.
 - **D2 — Só Família.** `access.resolveFamily(userId)`; sem grupo Família ativo (SHARED, Individual, sem grupo, plano caído) → 403 `FAMILY_ONLY` com mensagem no formato das fatias 2/3 ("Visão Casa é do plano Família. Veja os planos em Plano."). Só LEITURA — nenhuma escrita nasce aqui.
 - **D3 — Dados = só o marcado.** Onde de transação = `access.scopeWhere(userId, 'shared')` (a regra da 11b: `sharedGroupOwnerId = grupo` E autor entre os membros ativos com plano). Item privado nunca entra, em nenhum número. Sem materialização de contas fixas aqui (é leitura rápida; a lista do dono já materializa).
 - **D4 — Números.** Resposta `{ month, balance, monthIncome, monthExpense, spentByPerson: [{ firstName, spent, mine }] }`:
