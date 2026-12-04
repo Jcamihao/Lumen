@@ -29,6 +29,7 @@ import { EmailPreferencesModule } from "./email-preferences/email-preferences.mo
 import { FinanceCategoriesModule } from "./finance-categories/finance-categories.module";
 import { ForecastsModule } from "./forecasts/forecasts.module";
 import { GoalsModule } from "./goals/goals.module";
+import { HouseModule } from "./house/house.module";
 import { ImportsModule } from "./imports/imports.module";
 import { InsightsModule } from "./insights/insights.module";
 import { InstallmentsModule } from "./installments/installments.module";
@@ -70,6 +71,7 @@ import { UsersModule } from "./users/users.module";
     CreditCardsModule,
     EnvelopesModule,
     GoalsModule,
+    HouseModule,
     RemindersModule,
     InsightsModule,
     ForecastsModule,

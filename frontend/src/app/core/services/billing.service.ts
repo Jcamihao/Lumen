@@ -2,7 +2,7 @@ import { HttpClient } from '@angular/common/http';
 import { computed, inject, Injectable, signal } from '@angular/core';
 import { Observable, tap } from 'rxjs';
 import { environment } from '../../../environments/environment';
-import { BillingMe, GrantView, GroupView, CreatedGroupInvite, PublicPlan } from '../models/domain.models';
+import { BillingMe, GrantView, GroupView, CreatedGroupInvite, HouseView, PublicPlan } from '../models/domain.models';
 
 @Injectable({ providedIn: 'root' })
 export class BillingService {
@@ -53,6 +53,11 @@ export class BillingService {
   /** Grupo do plano Compartilhado (contrato 11, 11a). Rotas autenticadas; quem gerencia e do backend. */
   loadGroup(): Observable<GroupView> {
     return this.http.get<GroupView>(`${environment.apiBaseUrl}/billing/group`);
+  }
+
+  /** Visão "Casa" (item 13, fatia 4): só Família; sem grupo Família o backend devolve 403 FAMILY_ONLY. */
+  loadHouse(): Observable<HouseView> {
+    return this.http.get<HouseView>(`${environment.apiBaseUrl}/billing/group/house`);
   }
 
   createGroupInvite(email: string): Observable<CreatedGroupInvite> {

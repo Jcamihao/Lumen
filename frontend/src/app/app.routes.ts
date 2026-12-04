@@ -134,6 +134,13 @@ export const routes: Routes = [
           ),
       },
       {
+        path: 'casa',
+        loadComponent: () =>
+          import('./features/billing/house-page/house-page.component').then(
+            (module) => module.HousePageComponent,
+          ),
+      },
+      {
         path: 'card',
         loadComponent: () =>
           import('./features/card/card-page/card-page.component').then(
