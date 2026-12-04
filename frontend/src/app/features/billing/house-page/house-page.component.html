@@ -30,7 +30,7 @@
       <p class="house__state">{{ emptyText }}</p>
     } @else {
       <ul class="house__people" aria-label="Gastos por pessoa">
-        @for (person of data.spentByPerson; track personName(person)) {
+        @for (person of data.spentByPerson; track $index) {
           <li class="house__person">
             <span class="house__person-name">
               {{ personName(person) }}
