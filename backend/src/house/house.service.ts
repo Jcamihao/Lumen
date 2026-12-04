@@ -44,7 +44,9 @@ export class HouseService {
 
     const viewer = await this.prisma.user.findUnique({ where: { id: userId }, select: { timezone: true } });
     const { start, end, month } = houseMonthWindow(new Date(), viewer?.timezone ?? FALLBACK_TIMEZONE);
-    const shared = await this.accessScope.scopeWhere(userId, 'shared');
+    // NAO e o scopeWhere('shared') da 11b (la "shared" sao so os itens dos OUTROS): a Casa soma
+    // o marcado de TODOS os membros, incluido o proprio leitor — itens nunca marcados ficam fora.
+    const shared = { sharedGroupOwnerId: familyView.groupOwnerId, userId: { in: familyView.memberIds } };
 
     const [balanceRows, monthRows] = await Promise.all([
       this.prisma.transaction.groupBy({ by: ['type'], _sum: { amount: true }, where: shared }),

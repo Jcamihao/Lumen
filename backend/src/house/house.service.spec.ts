@@ -58,7 +58,7 @@ describe('Visao Casa (item 13, fatia 4)', () => {
     const month = calls.find((call) => JSON.stringify(call.by) === JSON.stringify(['userId', 'type']));
     expect(balance).toMatchObject({ where: SHARED_WHERE, _sum: { amount: true } });
     expect(month).toMatchObject({ where: { ...SHARED_WHERE, date: { gte: utcDate(2026, 11, 1), lt: utcDate(2027, 0, 1) } }, _sum: { amount: true } });
-    expect(accessScope.scopeWhere).toHaveBeenCalledWith('user-1', 'shared');  });
+  });
 
   it('saldo = entradas menos saidas e transferencias (mesma regra do app); mes e divisao por pessoa', async () => {
     const { service } = build({
