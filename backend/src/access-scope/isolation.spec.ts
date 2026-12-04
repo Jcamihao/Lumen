@@ -73,6 +73,15 @@ const createTx = (ctx: Ctx, userId: string, description: string, categoryId?: st
   ctx.transactions.create(userId, { type: 'EXPENSE', description, amount: 50, date: '2026-11-20', categoryId } as any);
 
 describe('compartilhamento isolado: A e B no grupo, C em outro grupo, D sem grupo (contrato 11b-1a)', () => {
+  // O servico de entitlements confere o plano com a hora real; sem congelar o relogio em NOW,
+  // o teste da queda do plano vira uma bomba de data (mesma receita do access-scope.service.spec).
+  beforeEach(() => {
+    jest.useFakeTimers({ now: NOW.getTime() });
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
   it('padrao mine: resposta sem campos de compartilhamento e so do proprio usuario', async () => {
     const ctx = setup();
     const a1 = await createTx(ctx, 'user-a', 'mercado privado');
