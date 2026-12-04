@@ -107,6 +107,9 @@ export const REPLIES = {
     '• "feedback adorei o app"\n' +
     '• "reportar bug o saldo não bate"\n' +
     '\n' +
+    '🎓 Tutorial\n' +
+    '• "tutorial" — um tour rápido pelo bot\n' +
+    '\n' +
     '💡 Dica: errou algo? Diga cancelar a qualquer momento.',
   importReceipt:
     'Para importar uma nota, abra Importações e envie a foto ou o PDF. ' +

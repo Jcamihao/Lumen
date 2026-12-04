@@ -29,7 +29,7 @@ describe('preferencias no menu (12.5)', () => {
 
   it('sem uso nenhum: identico a arvore (regua do menu de sempre)', async () => {
     const raiz = await click('A', 'menu');
-    expect(raiz.menu?.options.map((option) => option.id)).toEqual(['inicio', 'financas', 'cartao', 'metas', 'tarefas', 'avisos', 'conta', 'ajuda']);
+    expect(raiz.menu?.options.map((option) => option.id)).toEqual(['inicio', 'financas', 'cartao', 'metas', 'tarefas', 'avisos', 'conta', 'ajuda', 'tutorial']);
     const financas = await click('A', 'financas');
     expect(financas.menu?.options[0].id).toBe('financas.despesa');
   });
@@ -40,7 +40,7 @@ describe('preferencias no menu (12.5)', () => {
     const raiz = await click('A', 'menu');
     expect(raiz.menu?.options[0].id).toBe('financas');
     // O resto continua em ordem de arvore (todos zerados).
-    expect(raiz.menu?.options.slice(1).map((option) => option.id)).toEqual(['inicio', 'cartao', 'metas', 'tarefas', 'avisos', 'conta', 'ajuda']);
+    expect(raiz.menu?.options.slice(1).map((option) => option.id)).toEqual(['inicio', 'cartao', 'metas', 'tarefas', 'avisos', 'conta', 'ajuda', 'tutorial']);
     expect(raiz.text).toContain('1. 💰 Finanças');
   });
 

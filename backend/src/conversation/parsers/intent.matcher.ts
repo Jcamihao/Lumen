@@ -89,6 +89,20 @@ const AVISOS_READ_PHRASES: Array<{ intent: ReadIntent; phrases: string[] }> = [
 ];
 
 /**
+ * Frases do tutorial (contrato 12.10, D2): casa a frase inteira, sem sobra (evita engolir
+ * "tutorial do nubank" e perguntas livres). Inclui a forma com barra do Telegram ("/tutorial").
+ */
+const TUTORIAL_PHRASES = new Set([
+  'tutorial',
+  '/tutorial',
+  'tour',
+  'me ensina',
+  'me ensina a usar o bot',
+  'como funciona',
+  'como uso o bot',
+]);
+
+/**
  * Consultas das lacunas (contrato 12.4, D1): mesmos "curto com sobra". "meus avisos" nao entra aqui
  * de proposito — pertence aos alertas desde a 12.3; insights responde por "meus insights" e variants
  * proprias.
@@ -147,7 +161,9 @@ export type IntentMatch =
   | { intent: 'goal_history'; body: string }
   | { intent: 'withdraw_goal'; body: string }
   | { intent: 'set_default_card'; body: string }
-  | { intent: 'archive_card'; body: string };
+  | { intent: 'archive_card'; body: string }
+  // Tutorial (contrato 12.10): body opcional = passo pedido por texto ("tutorial 3").
+  | { intent: 'tutorial'; body?: string };
 
 const EXPENSE_VERBS = ['gastei', 'paguei', 'comprei'];
 
@@ -215,6 +231,9 @@ export function matchIntent(rawText: string): IntentMatch | null {
 
   const phrase = words.join(' ');
   if (phrase === 'ajuda' || startsWithPhrase(phrase, 'o que voce faz')) return { intent: 'help' };
+  if (TUTORIAL_PHRASES.has(phrase)) return { intent: 'tutorial' };
+  const tutorialStep = /^tutorial ([1-8])$/.exec(phrase);
+  if (tutorialStep) return { intent: 'tutorial', body: tutorialStep[1] };
   if (matchImportReceipt(raw, phrase)) return { intent: 'import_receipt' };
   if (startsWithPhrase(phrase, 'saldo') || phrase === 'quanto tenho') {
     return { intent: 'balance' };

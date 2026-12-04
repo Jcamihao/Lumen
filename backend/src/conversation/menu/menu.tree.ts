@@ -245,5 +245,8 @@ export const MENU_ROOT: MenuNode = {
     },
     { id: 'ajuda', title: '❓ Ajuda',
       guide: 'o que eu sei fazer', example: 'o que você faz?', action: { type: 'phrase', phrase: 'ajuda' } },
+    // 12.10: o tutorial mora em arvore propria (tutorial.tree); a raiz so aponta pra ele.
+    { id: 'tutorial', title: '🎓 Tutorial',
+      guide: 'um tour rápido pelo bot', example: 'tutorial', action: { type: 'phrase', phrase: 'tutorial' } },
   ],
 };

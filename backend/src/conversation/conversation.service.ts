@@ -58,6 +58,7 @@ import {
 } from './parsers/goal.parser';
 import { normalize } from './parsers/normalize';
 import { MENU_ROOT, MENU_ROOT_ID } from './menu/menu.tree';
+import { tutorialGotoTarget, tutorialRootNode, getTutorialNode, TUTORIAL_STEPS_TOTAL } from './menu/tutorial.tree';
 import { usageKeysOf } from './menu/menu.usage';
 import { getMenuNode } from './menu/menu.tree.queries';
 import { ExitKind, exitKindOf, isGreeting } from './menu/exit-words';
@@ -612,13 +613,18 @@ export class ConversationService {
     if (session && session.expiresAt < receivedAt) {
       return this.expireSession(userId, session, messageId);
     }
-    const node = getMenuNode(input.nodeId) ?? MENU_ROOT;
+    const node = getMenuNode(input.nodeId) ?? getTutorialNode(input.nodeId) ?? MENU_ROOT;
     const action = node.action;
     if (node.children || !action) {
       return this.openMenuNode(input, session, node);
     }
     if (action.type === 'instruction') {
       return this.menuInstruction(input, session, node, action.text);
+    }
+    const gotoTarget = tutorialGotoTarget(action.phrase);
+    if (gotoTarget) {
+      // Tutorial (12.10): botao de navegacao interna — abre o passo destino pela maquina de sempre.
+      return this.openMenuNode(input, session, getTutorialNode(gotoTarget) ?? MENU_ROOT);
     }
     return this.runMenuPhrase(input, action.phrase, node.example);
   }
@@ -649,6 +655,21 @@ export class ConversationService {
     } catch {
       return new Map();
     }
+  }
+
+  /**
+   * Tutorial (12.10): abre a tela-convite (nó raiz do tutorial) ou, com body numerico
+   * ("tutorial 3"), um passo direto. Renderiza como menu (com a mesma contagem de preferencia
+   * de 12.5) — os botoes dos passos carregam o id, entao navegar nao precisa de estado no servidor.
+   */
+  private async openTutorial(userId: string, state: ConversationState | 'IDLE', body?: string): Promise<ConversationReply> {
+    const wanted = body?.trim() ?? '';
+    const stepNumber = /^\d{1,2}$/.test(wanted) ? Number(wanted) : NaN;
+    const node = Number.isInteger(stepNumber) && stepNumber >= 1 && stepNumber <= TUTORIAL_STEPS_TOTAL
+      ? getTutorialNode(`tutorial.${stepNumber}`) ?? tutorialRootNode()
+      : tutorialRootNode();
+    const counts = await this.menuUsageCounts(userId, node);
+    return { ...this.reply('MENU', state, menuText(node, undefined, counts)), menu: menuViewOf(node, undefined, counts) };
   }
 
   /** Folha de instrucao: a frase pronta para digitar. Nao grava nada. */
@@ -744,6 +765,11 @@ export class ConversationService {
     if (intent.intent === 'help') {
       await this.recordEvent(input, 'help', ConversationOutcome.RECOGNIZED);
       return this.reply('HELP', 'IDLE', REPLIES.help);
+    }
+    if (intent.intent === 'tutorial') {
+      // Tutorial (12.10): abre a tela-convite (ou o passo pedido, "tutorial 3"). Sem rascunho (IDLE).
+      await this.recordEvent(input, 'tutorial', ConversationOutcome.RECOGNIZED);
+      return this.openTutorial(input.userId, 'IDLE', intent.body);
     }
     if (intent.intent === 'import_receipt') {
       return this.importReceiptReply(input, 'IDLE');
@@ -2491,6 +2517,11 @@ export class ConversationService {
     if (intent && intent.intent === 'help') {
       await this.recordEvent(input, 'help', ConversationOutcome.RECOGNIZED);
       return this.reply('HELP', this.stateView(session), REPLIES.help);
+    }
+    if (intent && intent.intent === 'tutorial') {
+      // 12.10: tutorial nao cancela nada no meio de uma escrita — so aponta o caminho.
+      await this.recordEvent(input, 'tutorial', ConversationOutcome.RECOGNIZED);
+      return this.reply('INFO', this.stateView(session), 'Você está no meio de um lançamento. Termine ou digite cancelar. Depois é só dizer tutorial.');
     }
     if (intent && intent.intent === 'import_receipt') {
       // Como a ajuda: o rascunho em andamento segue como estava.
