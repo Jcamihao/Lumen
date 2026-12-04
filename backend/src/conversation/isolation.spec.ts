@@ -1352,7 +1352,7 @@ describe('15. preferencias do menu (12.5): a ordem segue o uso do proprio dono',
       if (who === 'A') {
         expect(ordem?.[0]).toBe('financas');
       } else {
-        expect(ordem).toEqual(['inicio', 'financas', 'cartao', 'metas', 'tarefas', 'avisos', 'conta', 'ajuda']);
+        expect(ordem).toEqual(['inicio', 'financas', 'cartao', 'metas', 'tarefas', 'avisos', 'conta', 'ajuda', 'tutorial']);
       }
     }
   });
