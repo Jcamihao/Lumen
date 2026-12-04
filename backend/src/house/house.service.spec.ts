@@ -117,12 +117,14 @@ describe('Visao Casa (item 13, fatia 4)', () => {
     expect(monthWhere(toquio.prisma)).toMatchObject({ date: { gte: utcDate(2026, 11, 1), lt: utcDate(2027, 0, 1) } });
   });
 
-  it('usuario sem timezone registrada cai em Sao Paulo; janela em data pura nunca perde o dia 1', () => {
+  it('usuario sem timezone registrada cai em Sao Paulo; janela em data pura nunca perde o dia 1', async () => {
     const window = houseMonthWindow(new Date('2026-12-01T02:00:00Z'), 'America/Sao_Paulo');
     expect(window).toEqual({ start: utcDate(2026, 10, 1), end: utcDate(2026, 11, 1), month: '2026-11' });
 
-    const semTimezone = build({ now: '2026-12-15T12:00:00Z', timezone: null });
-    return semTimezone.service.getHouse('user-1').then((house) => expect(house.month).toBe('2026-12'));
+    // 01/12 02:00 UTC ainda e novembro em Sao Paulo (e dezembro em Toquio/UTC): o fallback e SP.
+    const semTimezone = build({ now: '2026-12-01T02:00:00Z', timezone: null });
+    const house = await semTimezone.service.getHouse('user-1');
+    expect(house.month).toBe('2026-11');
   });
 
   it('casa sem nada compartilhado: zeros e lista vazia, mas o mes vem mesmo assim', async () => {
